@@ -1,32 +1,90 @@
 # HEU-PQC / LC01 PQC
 
-本仓库包含 LC01 PQC 芯片的算法演示程序和双设备安全通信程序。两套程序位于独立目录，历史版本可执行文件分别保留。
+LC01 PQC 芯片演示与双设备安全通信工程。仓库包含两个独立程序：**demo 是单电脑双板演示，dual 是双电脑各一块板的网络通信**。
 
-## 最新发布：Secure Link v0
+## 选择程序
 
-[lc01_secure_link](lc01_secure_link) 是面向“两台 Windows 电脑、各接一块 LC01、同一局域网”的独立原生程序。
+| 项目 | demo：双芯片演示 | dual：Secure Link |
+| --- | --- | --- |
+| 当前版本 | v3.2，保留 v3.1 等历史 EXE | v0 |
+| 部署 | 一台 Windows + 两块 LC01 | 两台 Windows + 每台一块 LC01 + 局域网 |
+| 功能 | 13 种算法配置、分步/一键、篡改与 HEX 对比；文本/图片聊天 | 双向签名、KEM、指纹确认；双向文本/文件、ACK、重新建钥 |
+| 业务传输 | 同一电脑内存转交 | TCP 网络 |
+| 技术 | Python / Tkinter，支持打包 EXE | C99 / Win32 / WinSock / OpenSSL，无 Python 运行依赖 |
+| 说明 | [demo 使用与配置](projects/demo/README.md) | [dual 使用与配置](projects/dual/README.md) |
+| 发布 | [demo 发布索引](releases/demo/README.md) | [dual v0 下载](releases/dual/LC01_Secure_Link_Windows_v0.zip) |
 
-- 双端临时签名公钥、挑战、KEM 公钥和密文相互绑定。
-- A 在本机生成 KEM 密钥并解封装，B 在本机封装；网络不发送私钥、原始共享秘密或业务密钥。
-- 双方经可信独立渠道核对完整 64 位十六进制会话指纹，并分别确认后，才开放文本和文件通信。
-- HKDF-SHA-256 派生方向分离的 AES-256-GCM 密钥；完整报文头参与认证，严格检查会话、方向、序号和长度。
-- 支持双向文本、图片或其他文件、分块传输、整文件 SHA-256、送达 ACK、重新建钥。
-- 软件验证模式使用真实 OpenSSL ML-DSA-44/ML-KEM-512；硬件模式使用 LC01 固件命令。界面明确显示实际后端。
-- C99 / Win32 / WinSock 原生程序，运行时不依赖 Python。
+## 分层目录
 
-发布文件：[Windows v0 ZIP](LC01_Secure_Link_Windows_v0.zip) · [使用说明](lc01_secure_link/README.md) · [协议说明](lc01_secure_link/docs/protocol-v0.md) · [验证记录](lc01_secure_link/docs/verification-v0.md)
+```text
+HEU-PQC/
+├── projects/                 # 可独立运行、构建和测试的项目
+│   ├── demo/                 # 原 chip_dual_demo
+│   │   ├── *.py              # 界面、芯片协议、流程和密码模块
+│   │   ├── tests/            # 自动测试源码
+│   │   ├── docs/             # 设计、验证记录和界面截图
+│   │   ├── packaging_hooks/  # PyInstaller hook
+│   │   └── bin/              # 已有及本地构建 EXE
+│   └── dual/                 # 原 lc01_secure_link
+│       ├── src/              # 会话、芯片驱动、密码后端与界面
+│       ├── include/          # C 接口
+│       ├── tests/            # 单元与双进程集成测试
+│       ├── docs/             # 设计、协议、验证记录
+│       └── bin/              # 本地运行文件，含依赖 DLL
+├── releases/                 # 发布归档与校验文件
+│   ├── demo/                 # 本地历史 ZIP，GitHub 提供发布说明
+│   └── dual/                 # v0 ZIP 与 SHA-256
+└── docs/
+    ├── CHANGELOG.md          # 两个项目的更新日志
+    └── notes/                # 后续需求原始笔记，未实现功能不作为发布能力
+```
 
-## 算法演示程序
+项目内部保留各自运行、构建、测试入口，构建产物和缓存不提交。历史归档内容保持发布时布局，解压包里的目录名可能与当前源码目录不同。
 
-[chip_dual_demo](chip_dual_demo) 包含双芯片 KEM、签名、篡改演示及文本/图片通信界面。v3.0、v3.1 和 v3.2 的源码与历史文档保留在仓库中；大型历史 EXE/ZIP 仅保留在本地发布目录。
+## demo 快速使用
 
-## 更新日志
+在 `projects/demo` 中运行 `bin/LC01_DualChip_Demo_v3.2.exe`（本地历史发布文件），或从源码启动：
 
-完整版本记录见 [read.md](read.md)。
+```powershell
+cd projects/demo
+python -m pip install -r requirements.txt
+python main.py
+```
 
-## 安全边界
+连接两路本机串口，默认波特率 38580；选择“算法演示”或“文本加密通信”。无板可选流程模拟。通信页支持独立串口刷新、文本、图片及 Ctrl+V 粘贴图片。详细步骤见 [demo README](projects/demo/README.md)。
 
-- 当前 Secure Link v0 使用项目自定义研究演示协议，不是 TLS、SPDM 或经过第三方审计的安全产品。
-- 临时签名公钥本身不代表长期身份；本次会话的对端可信度来自双方经可信独立渠道核对会话指纹。无人值守的长期身份认证需要另行预置可信公钥或证书体系。
-- 真实双板 LC01 互通、配置连续切换、现场吞吐和长时间稳定性仍需在目标硬件验收。
-- MCU 移植、硬件加速和能耗数据尚未完成；QKD 与混合供钥尚未实现或验证。
+## dual 快速使用
+
+下载 [Windows v0 ZIP](releases/dual/LC01_Secure_Link_Windows_v0.zip)，解压后将整套运行文件复制到两台电脑，保留 EXE 旁的 `libcrypto-3-x64.dll`。
+
+1. A 选监听，B 选连接；B 填 A 的局域网 IPv4，两端 TCP 端口均为 `44700`。
+2. 两端选择相同模式。硬件模式各选本机 LC01 的 COM 口，波特率默认 `38580`；无板时两端均选“软件验证”。
+3. A 先监听，B 再连接；防火墙按实际网络环境允许局域网访问。
+4. 自动签名和建钥后，通过可信独立渠道核对完整 64 HEX 会话指纹，两端分别“确认一致”后收发文本/文件。
+5. 单文件最大 16 MiB。默认接收目录 `%LOCALAPPDATA%\LC01_Secure_Link\Received`；重新建钥后需再次核对指纹。
+
+[dual 完整说明](projects/dual/README.md) · [协议](projects/dual/docs/protocol-v0.md) · [验证记录](projects/dual/docs/verification-v0.md)
+
+## 开发与验证
+
+```powershell
+# demo：在项目目录执行
+cd projects/demo
+python -m unittest discover -s tests -v
+python main.py --smoke-test
+
+# dual：从仓库根目录执行，工具链路径按本机配置
+.\projects\dual\build.ps1 -ToolchainRoot 'D:\Config Files\MSYS2\ucrt64'
+.\projects\dual\package.ps1
+```
+
+dual 打包默认输出到 `releases/dual`。两个程序的源码和自动测试保留；历史二进制不会因目录整理被删除。大型历史 demo EXE/ZIP 保留在本地，不重复加入 Git 历史，后续可通过 GitHub Releases 分发。
+
+## 验证与安全边界
+
+- demo 流程模拟使用协议替身，不验证真实 PQC；dual 软件验证使用 OpenSSL ML-DSA-44/ML-KEM-512，不能作为 LC01 硬件验证证据。
+- 真实双板互通、签名/KEM 连续切换及重新建钥仍需现场验证。
+- dual 使用自定义研究演示协议；临时签名公钥不等于长期可信身份，本次信任需要经独立渠道核对会话指纹。网络不发送 SK、原始 K 或业务密钥。
+- MCU 移植、吞吐、功耗、真实 QKD 与混合供钥尚未实现或验证；未声称指标优于商用安全通信产品。
+
+完整版本记录见 [更新日志](docs/CHANGELOG.md)。

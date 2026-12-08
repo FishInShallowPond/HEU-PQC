@@ -1,6 +1,7 @@
-param([string]$OutputDirectory=(Split-Path -Parent $PSScriptRoot))
+param([string]$OutputDirectory=(Join-Path $PSScriptRoot '..\..\releases\dual'))
 $ErrorActionPreference='Stop'
 $projectRoot=$PSScriptRoot
+New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $stageRoot=Join-Path $env:TEMP ('lc01-v0-package-'+[guid]::NewGuid().ToString('N'))
 $stageProject=Join-Path $stageRoot 'lc01_secure_link'
 New-Item -ItemType Directory -Path $stageProject -Force | Out-Null

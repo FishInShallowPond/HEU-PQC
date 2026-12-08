@@ -1,0 +1,10 @@
+# Local historical binaries: retain on disk, distribute through Releases.
+/releases/demo/*.zip
+/releases/demo/*.sha256
+/projects/demo/bin/*
+!/projects/demo/bin/LC01_DualChip_Demo.exe
+!/projects/demo/bin/LC01_DualChip_Demo_v2.exe
+**/__pycache__/
+**/.ruff_cache/
+**/build-before-layout/
+/projects/dual/tests/integration-logs/
