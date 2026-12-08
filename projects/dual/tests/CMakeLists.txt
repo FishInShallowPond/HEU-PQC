@@ -1,0 +1,13 @@
+foreach(name crypto chip session)
+  add_executable(test_${name} unit/test_${name}.c)
+  target_link_libraries(test_${name} PRIVATE lc_core)
+  add_test(NAME ${name} COMMAND test_${name})
+endforeach()
+add_executable(test_chip_serial unit/test_chip.c)
+target_compile_definitions(test_chip_serial PRIVATE LC_CHIP_TEST_SERIAL WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0601)
+target_link_libraries(test_chip_serial PRIVATE lc_core)
+# Serial fixture includes the actual driver, replacing its COM calls.
+add_test(NAME chip_serial COMMAND test_chip_serial)
+add_executable(test_endpoint integration/endpoint.c integration/endpoint_windows.c)
+target_include_directories(test_endpoint PRIVATE integration)
+target_link_libraries(test_endpoint PRIVATE lc_core ws2_32)

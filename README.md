@@ -18,25 +18,23 @@ LC01 PQC 芯片演示与双设备安全通信工程。仓库包含两个独立�
 
 ```text
 HEU-PQC/
-├── projects/                 # 可独立运行、构建和测试的项目
-│   ├── demo/                 # 原 chip_dual_demo
-│   │   ├── *.py              # 界面、芯片协议、流程和密码模块
-│   │   ├── tests/            # 自动测试源码
-│   │   ├── docs/             # 设计、验证记录和界面截图
-│   │   ├── packaging_hooks/  # PyInstaller hook
-│   │   └── bin/              # 已有及本地构建 EXE
-│   └── dual/                 # 原 lc01_secure_link
-│       ├── src/              # 会话、芯片驱动、密码后端与界面
-│       ├── include/          # C 接口
-│       ├── tests/            # 单元与双进程集成测试
-│       ├── docs/             # 设计、协议、验证记录
-│       └── bin/              # 本地运行文件，含依赖 DLL
-├── releases/                 # 发布归档与校验文件
-│   ├── demo/                 # 本地历史 ZIP，GitHub 提供发布说明
-│   └── dual/                 # v0 ZIP 与 SHA-256
-└── docs/
-    ├── CHANGELOG.md          # 两个项目的更新日志
-    └── notes/                # 后续需求原始笔记，未实现功能不作为发布能力
+├── projects/
+│   ├── demo/
+│   │   ├── src/lc01_demo/    # application, device, crypto, media, ui
+│   │   ├── tests/           # unit, integration, gui
+│   │   ├── scripts/windows/ # run, build
+│   │   ├── packaging/       # PyInstaller hooks
+│   │   ├── docs/            # architecture, product, verification, assets, archive
+│   │   └── pyproject.toml   # Python 包、依赖及启动入口
+│   └── dual/
+│       ├── src/             # app, core, crypto, device, platform/windows, ui/windows
+│       ├── include/lc01/    # 命名空间公共 C 头文件
+│       ├── tests/           # unit, integration
+│       ├── scripts/windows/ # build, package, test_integration
+│       ├── docs/            # architecture, verification, plans
+│       └── CMakeLists.txt   # 子目录构建入口
+├── releases/                # demo/dual 发布归档
+└── docs/                    # 总更新日志和需求笔记
 ```
 
 项目内部保留各自运行、构建、测试入口，构建产物和缓存不提交。历史归档内容保持发布时布局，解压包里的目录名可能与当前源码目录不同。
@@ -48,7 +46,7 @@ HEU-PQC/
 ```powershell
 cd projects/demo
 python -m pip install -r requirements.txt
-python main.py
+python -m lc01_demo
 ```
 
 连接两路本机串口，默认波特率 38580；选择“算法演示”或“文本加密通信”。无板可选流程模拟。通信页支持独立串口刷新、文本、图片及 Ctrl+V 粘贴图片。详细步骤见 [demo README](projects/demo/README.md)。
@@ -63,7 +61,7 @@ python main.py
 4. 自动签名和建钥后，通过可信独立渠道核对完整 64 HEX 会话指纹，两端分别“确认一致”后收发文本/文件。
 5. 单文件最大 16 MiB。默认接收目录 `%LOCALAPPDATA%\LC01_Secure_Link\Received`；重新建钥后需再次核对指纹。
 
-[dual 完整说明](projects/dual/README.md) · [协议](projects/dual/docs/protocol-v0.md) · [验证记录](projects/dual/docs/verification-v0.md)
+[dual 完整说明](projects/dual/README.md) · [协议](projects/dual/docs/architecture/protocol-v0.md) · [验证记录](projects/dual/docs/verification/verification-v0.md)
 
 ## 开发与验证
 
@@ -71,11 +69,11 @@ python main.py
 # demo：在项目目录执行
 cd projects/demo
 python -m unittest discover -s tests -v
-python main.py --smoke-test
+python -m lc01_demo --smoke-test
 
 # dual：从仓库根目录执行，工具链路径按本机配置
-.\projects\dual\build.ps1 -ToolchainRoot 'D:\Config Files\MSYS2\ucrt64'
-.\projects\dual\package.ps1
+.\projects\dual\scripts\windows\build.ps1 -ToolchainRoot 'D:\Config Files\MSYS2\ucrt64'
+.\projects\dual\scripts\windows\package.ps1
 ```
 
 dual 打包默认输出到 `releases/dual`。两个程序的源码和自动测试保留；历史二进制不会因目录整理被删除。大型历史 demo EXE/ZIP 保留在本地，不重复加入 Git 历史，后续可通过 GitHub Releases 分发。
@@ -86,5 +84,7 @@ dual 打包默认输出到 `releases/dual`。两个程序的源码和自动测�
 - 真实双板互通、签名/KEM 连续切换及重新建钥仍需现场验证。
 - dual 使用自定义研究演示协议；临时签名公钥不等于长期可信身份，本次信任需要经独立渠道核对会话指纹。网络不发送 SK、原始 K 或业务密钥。
 - MCU 移植、吞吐、功耗、真实 QKD 与混合供钥尚未实现或验证；未声称指标优于商用安全通信产品。
+
+内部目录职责及命名规则见 [demo 工程结构](projects/demo/docs/architecture/project-layout.md) 和 [dual 工程结构](projects/dual/docs/architecture/project-layout.md)。
 
 完整版本记录见 [更新日志](docs/CHANGELOG.md)。

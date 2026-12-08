@@ -1,7 +1,8 @@
 # LC01 Secure Link
 
-> dual · 双设备安全通信。 [仓库首页](../../README.md) · [发布文件](../../releases/dual/README.md) · [总更新日志](../../docs/CHANGELOG.md)
+[工程结构与命名规范](docs/architecture/project-layout.md) · [文档索引](docs/README.md)
 
+> dual · 双设备安全通信。 [仓库首页](../../README.md) · [发布文件](../../releases/dual/README.md) · [总更新日志](../../docs/CHANGELOG.md)
 
 独立双设备安全通信程序，首个可执行版本 **v0**。原 `chip_dual_demo` 的 v3.1/v3.2 保留；本项目不覆盖旧演示程序。
 
@@ -35,9 +36,9 @@
 
 | 层 | 当前实现 | 后续硬件替换位置 |
 |---|---|---|
-| 会话与记录 | `src/session.c`，C99，显式缓冲区和严格状态 | 保留协议接口；针对目标 MCU 缩减缓冲区并验证栈空间 |
-| 芯片后端 | `src/chip_win32.c`，本地单 COM、超时和取消 | 换成 MCU UART/SPI 等经过确认的实际 LC01 接口驱动 |
-| 密码原语 | `src/crypto_openssl.c`，成熟 EVP API | 适配 Mbed TLS/PSA 或经验证的 MCU 加速后端 |
+| 会话与记录 | `src/core/session.c`，C99，显式缓冲区和严格状态 | 保留协议接口；针对目标 MCU 缩减缓冲区并验证栈空间 |
+| 芯片后端 | `src/platform/windows/lc01_serial.c`，本地单 COM、超时和取消 | 换成 MCU UART/SPI 等经过确认的实际 LC01 接口驱动 |
+| 密码原语 | `src/crypto/openssl_backend.c`，成熟 EVP API | 适配 Mbed TLS/PSA 或经验证的 MCU 加速后端 |
 | 网络与文件 | WinSock / Win32，流式分块、有界命令队列 | lwIP/RTOS、存储或分块回调；按链路 MTU 配置 |
 | 人机界面 | 原生 Unicode Win32 窗口 | 可保留电脑作为控制显示端，或改为设备界面 |
 
@@ -48,13 +49,13 @@
 开发环境使用 MSYS2 UCRT64 的 GCC、CMake、Ninja、OpenSSL 3.5+（当前打包后端版本见验证记录）。默认工具链路径可修改或通过参数提供：
 
 ```powershell
-.\build.ps1 -ToolchainRoot 'D:\Config Files\MSYS2\ucrt64'
+.\scripts\windows\build.ps1 -ToolchainRoot 'D:\Config Files\MSYS2\ucrt64'
 .\bin\LC01_Secure_Link_v0.exe --self-test
 .\bin\LC01_Secure_Link_v0.exe --gui-smoke
-.\tests\run_integration.ps1 -Exe .\build\test_endpoint.exe
+.\scripts\windows\test_integration.ps1 -Exe .\build\test_endpoint.exe
 ```
 
-`test_endpoint` 是构建目录中的无窗口自动测试入口，测试端自动确认指纹，仅用于本机回环自测；正常 GUI 始终要求人工确认。单元测试验证密码已知答案、真实软件 PQC、串口帧与记录拒绝路径；双进程测试验证彼此独立的端点。具体结果以 [验证记录](docs/verification-v0.md) 为准。
+`test_endpoint` 是构建目录中的无窗口自动测试入口，测试端自动确认指纹，仅用于本机回环自测；正常 GUI 始终要求人工确认。单元测试验证密码已知答案、真实软件 PQC、串口帧与记录拒绝路径；双进程测试验证彼此独立的端点。具体结果以 [验证记录](docs/verification/verification-v0.md) 为准。
 
 密码后端接口参考 [OpenSSL ML-DSA 文档](https://docs.openssl.org/3.6/man7/EVP_PKEY-ML-DSA/) 与 [OpenSSL ML-KEM 文档](https://docs.openssl.org/3.6/man7/EVP_PKEY-ML-KEM/)。OpenSSL 许可证随程序分发。
 

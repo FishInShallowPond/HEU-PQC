@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lc01-demo"
+version = "3.2.0"
+description = "LC01 dual-chip algorithm and encrypted chat demonstration"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["pyserial>=3.5,<4", "cryptography>=46.0.3,<51", "Pillow>=10,<13"]
+
+[project.optional-dependencies]
+build = ["pyinstaller>=6,<7"]
+
+[project.scripts]
+lc01-demo = "lc01_demo.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

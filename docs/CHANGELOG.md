@@ -1,5 +1,13 @@
 # LC01 PQC 项目更新记录
 
+## demo / dual 内部工程分层 — 2026-12-08
+
+- demo 迁移为 `src/lc01_demo` Python 包，以 application/device/crypto/media/ui 区分职责；增加 pyproject.toml 和 `python -m lc01_demo` 入口，移除平铺业务文件与裸模块导入。
+- dual 按 app/core/crypto/device/platform/ui 组织 C 源码；公共头文件归入 include/lc01；生产代码与测试端点分离，CMake 按源码和测试子目录管理。
+- 两项目的脚本统一归入 scripts/windows，测试按 unit/gui/integration 归类；设计、验证、截图、日志和发布清单分层归档。
+- 验证：demo 93/93 与源码/独立 EXE 冒烟通过；dual 4/4 CTest、7/7 双进程、打包自检通过；修复 Conda 打包时误收集同名 OpenSSL DLL 的问题。
+- 修正打包、启动、导入、测试和文档入口；保留历史 EXE/ZIP 和原始日志。本次不升级程序版本，不改变协议或声称通过硬件验收。
+
 ## 仓库结构整理 — 2026-12-08
 
 - 两个独立项目统一归入 `projects/demo`（单电脑双板演示）和 `projects/dual`（双电脑通信）。

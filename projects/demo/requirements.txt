@@ -1,3 +1,2 @@
-pyserial>=3.5,<4
-cryptography>=46.0.3,<51
-Pillow>=10,<13
+# Install the local package and its declared runtime dependencies.
+-e .

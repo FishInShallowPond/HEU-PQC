@@ -1,7 +1,8 @@
 # LC01 双芯片密码通信演示 v3.2
 
-> demo · 单电脑双芯片演示。 [仓库首页](../../README.md) · [发布文件](../../releases/demo/README.md) · [总更新日志](../../docs/CHANGELOG.md)
+[工程结构与命名规范](docs/architecture/project-layout.md) · [文档索引](docs/README.md)
 
+> demo · 单电脑双芯片演示。 [仓库首页](../../README.md) · [发布文件](../../releases/demo/README.md) · [总更新日志](../../docs/CHANGELOG.md)
 
 独立的 Windows 桌面演示程序。两块芯片各连接电脑的一路串口，由电脑转发必要数据。沿用原算法测试程序的宏命令，不需要修改芯片固件。
 
@@ -38,11 +39,11 @@
 
 图片保留原始文件字节，不做重编码；单文件上限16MiB、最大32兆像素，支持PNG、JPEG和WebP，动画图片不支持。接收端只在全部文件块认证成功、结束记录完整且SHA-256一致后保存和生成预览。
 
-**签名验签和认证加密不等于经过独立安全证明的通用安全协议。** 勾选“流程模拟”时，签名与KEM响应来自哈希协议替身，不能据此验证PQC算法或真实硬件。固件是否支持不复位连续切换签名/KEM配置并重新装载用途密钥，仍需现场验证。完整协议边界见[v3.2设计](docs/v3.2-design.md)。
+**签名验签和认证加密不等于经过独立安全证明的通用安全协议。** 勾选“流程模拟”时，签名与KEM响应来自哈希协议替身，不能据此验证PQC算法或真实硬件。固件是否支持不复位连续切换签名/KEM配置并重新装载用途密钥，仍需现场验证。完整协议边界见[v3.2设计](docs/architecture/v3.2-design.md)。
 
 ## 启动
 
-如果使用已打包版本，直接双击 `bin/LC01_DualChip_Demo_v3.2.exe`，无需安装 Python。历史版本EXE保留在同一目录；其中 `bin/LC01_DualChip_Demo_v3.1.exe` 已恢复到与历史发布SHA-256完全一致的版本，并单独完成冒烟验证，来源与校验值见[v3.1恢复说明](docs/v3.1-restoration.md)。
+如果使用已打包版本，直接双击 `bin/LC01_DualChip_Demo_v3.2.exe`，无需安装 Python。历史版本EXE保留在同一目录；其中 `bin/LC01_DualChip_Demo_v3.1.exe` 已恢复到与历史发布SHA-256完全一致的版本，并单独完成冒烟验证，来源与校验值见[v3.1恢复说明](docs/verification/v3.1-restoration.md)。
 
 环境：Python 3.10 或更高版本（包含 Tkinter）；真实硬件需要`pyserial`；认证加密使用`cryptography`；图片校验、缩略图和剪贴板粘贴使用`Pillow`。
 
@@ -50,16 +51,16 @@
 
 ```powershell
 python -m pip install -r requirements.txt
-python main.py
+python -m lc01_demo
 ```
 
-也可以双击本目录的 `启动演示.cmd`。无硬件时可勾选界面的“流程模拟”，或者使用：
+也可以双击本目录的 `scripts/windows/run.cmd`。无硬件时可勾选界面的“流程模拟”，或者使用：
 
 ```powershell
-python main.py --simulate
+python -m lc01_demo --simulate
 ```
 
-界面预览见 `docs/preview_v3.2.png`（聊天与图片）、`docs/preview_v3.2_packet.png`（逐块报文明细）、`docs/preview_demo.png`（算法演示），以及v2篡改窗口 `docs/preview_tamper_editor.png`。Pillow现在用于图片校验、缩略图和Ctrl+V剪贴板粘贴；`--screenshot PATH` 也使用它。
+界面预览见 `docs/assets/screenshots/preview-v3.2.png`（聊天与图片）、`docs/assets/screenshots/preview-v3.2-packet.png`（逐块报文明细）、`docs/assets/screenshots/preview-demo.png`（算法演示），以及v2篡改窗口 `docs/assets/screenshots/preview-tamper-editor.png`。Pillow现在用于图片校验、缩略图和Ctrl+V剪贴板粘贴；`--screenshot PATH` 也使用它。
 
 模拟模式使用哈希构造的协议替身，只用于演示窗口、数据转发和流程，**不实现 Kyber/Dilithium/Aigis，不能作为芯片或密码算法正确性的证据**。真实硬件模式不会自动回退到模拟。
 
@@ -136,7 +137,7 @@ python main.py --simulate
 | Aigis-SIG II-B | `020001000093` | 1952 / 4000 / 3293 |
 | Aigis-SIG III | `020001000094` | 2592 / 4864 / 4595 |
 
-**这些是既有芯片接口的通信长度，不代表各标准参数集的完整长度。** 新程序不使用软件随机补齐、不截断芯片结果。若实际固件返回长度与表中不符，会明确报错并保留实际响应；应据现场固件协议修正 `profiles.py` 后重试。
+**这些是既有芯片接口的通信长度，不代表各标准参数集的完整长度。** 新程序不使用软件随机补齐、不截断芯片结果。若实际固件返回长度与表中不符，会明确报错并保留实际响应；应据现场固件协议修正 `src/lc01_demo/device/profiles.py` 后重试。
 
 验签响应 `00` 为通过、`01` 为失败；其他响应作为协议错误处理。命令响应严格校验类型、长度和读取完整性，解封装只接受完整32字节 K，不从多余数据中截取。
 
@@ -160,24 +161,33 @@ python main.py --simulate
 
 ```powershell
 python -m unittest discover -s tests -v
-python main.py --smoke-test
+python -m lc01_demo --smoke-test
 ```
 
 自动验证覆盖：13种配置的两芯片流程、原样转发、正常字节序、失败结果保留、消息填充、分包读取、零长度响应、截断超时、异常长度、芯片告警、初始化失败关闭串口与导出。
 
-v2的34项回归覆盖全部13配置的密文/签名篡改、消息和公钥篡改、暂停续跑、等长编辑/恢复/编辑锁、GUI逐字节高亮与双侧页签、篡改后流程完整完成、发送未确认/部分发送/未知发送状态。历史验证详见 `docs/verification.md`。
+v2的34项回归覆盖全部13配置的密文/签名篡改、消息和公钥篡改、暂停续跑、等长编辑/恢复/编辑锁、GUI逐字节高亮与双侧页签、篡改后流程完整完成、发送未确认/部分发送/未知发送状态。历史验证详见 `docs/verification/verification.md`。
 
-v3新增真实HKDF/AES独立互通复算、双向文本、密钥确认、篡改/重放/乱序/跨会话拒绝、使用限额、并发关闭/导出及窗口生命周期验证，结果保留在 `docs/verification-v3.md`。
+v3新增真实HKDF/AES独立互通复算、双向文本、密钥确认、篡改/重放/乱序/跨会话拒绝、使用限额、并发关闭/导出及窗口生命周期验证，结果保留在 `docs/verification/verification-v3.md`。
 
-v3.1新增同窗口固定尺寸颜色模式切换、通信页独立串口刷新/选择、芯片1会话签名KeyGen与签名、芯片2实际验签、KEM签名绑定、无直接K比较及芯片重新建钥。历史结果见 `docs/verification-v3.1.md`。
+v3.1新增同窗口固定尺寸颜色模式切换、通信页独立串口刷新/选择、芯片1会话签名KeyGen与签名、芯片2实际验签、KEM签名绑定、无直接K比较及芯片重新建钥。历史结果见 `docs/verification/verification-v3.1.md`。
 
-v3.2新增聊天式文本/图片界面、图片选择与Ctrl+V粘贴、分块认证传输、SHA-256整文件校验、缩略图查看/下载、本地密钥检查器、逐块报文明细、可拖动并可隐藏的侧栏、清空聊天和重新建钥后聊天保留。本轮完整93项测试通过，源码和v3.2打包EXE的扩展冒烟测试通过，见 `docs/verification-v3.2.md`。
+v3.2新增聊天式文本/图片界面、图片选择与Ctrl+V粘贴、分块认证传输、SHA-256整文件校验、缩略图查看/下载、本地密钥检查器、逐块报文明细、可拖动并可隐藏的侧栏、清空聊天和重新建钥后聊天保留。本轮完整93项测试通过，源码和v3.2打包EXE的扩展冒烟测试通过，见 `docs/verification/verification-v3.2.md`。
 
 本次交付完成软件与模拟流程验证。**真实芯片互操作结果需现场连接两块芯片验证**；不能由模拟测试推定硬件已经通过。
 
 ## 代码
 
-`profiles.py` 算法配置；`protocol.py` 串口、宏命令及配置切换；`workflow.py` 算法演示双芯片流程与记录；`simulation.py` 明确隔离的协议模拟；`gui.py` 同窗口双模式主界面；`communication.py` 芯片1签名验签、KEM绑定及重建密钥状态机；`communication_panel.py` 聊天、图片和独立串口界面；`image_utils.py` 图片校验、缩略图与剪贴板读取；`text_crypto.py` 通用认证加密记录层；`main.py` 入口。所有文件自包含，不依赖相邻算法测试工程或厂商 DLL。
+| 模块 | 职责 |
+| --- | --- |
+| `src/lc01_demo/application/` | 算法演示与聊天会话、状态机和记录 |
+| `src/lc01_demo/device/` | 算法配置、LC01 串口协议、显式模拟后端 |
+| `src/lc01_demo/crypto/` | HKDF、AES-GCM、密钥确认与文件记录 |
+| `src/lc01_demo/media/` | 图片校验、预览、剪贴板 |
+| `src/lc01_demo/ui/` | 主窗口、聊天、篡改编辑和通用控件 |
+| `src/lc01_demo/cli.py` | 启动参数、程序装配与冒烟入口 |
+
+源码通过 `pyproject.toml` 安装为 `lc01_demo` 包，不依赖相邻算法测试工程或厂商 DLL。
 
 通信模式不写入任何签名密钥文件。签名公私钥随芯片配置切换在本次Python会话内存中重新装入，重新建钥时重新生成；程序不提供跨会话恢复。通信导出包含`communication.json`和脱敏后的`command_trace.json`；私钥和共享密钥的串口内容只记录字节数并标为redacted。v2演示导出的完整芯片记录保持原语义。
 
@@ -188,4 +198,4 @@ v3.2新增聊天式文本/图片界面、图片选择与Ctrl+V粘贴、分块认
 - **2026-11-03 · v3**：基于芯片K的HKDF/AES-GCM双向文本认证加密及故障注入验证。
 - **2026-11-03 · v2**：双串口两芯片KEM/签名、篡改对比和完整记录导出。
 
-需要重新打包时，先安装 `pyinstaller` 和运行依赖，再执行 `build_windows.cmd`。构建目录为 `build`，可执行文件位于 `bin`。
+需要重新打包时，先安装 `pyinstaller` 和运行依赖，再执行 `scripts/windows/build.cmd`。构建目录为 `build`，可执行文件位于 `bin`。
