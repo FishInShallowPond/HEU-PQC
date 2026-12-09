@@ -1,6 +1,7 @@
 """Chat-style text and image UI for the authenticated local channel."""
 from __future__ import annotations
 
+import json
 import queue
 import shutil
 import tempfile
@@ -85,6 +86,7 @@ class CommunicationPanel(ttk.Frame):
         self.timeout_var = tk.StringVar(value=app.timeout_var.get())
         self.status_var = tk.StringVar(value='未连接。请确认两路串口后连接。')
         self.connection_var = tk.StringVar(value='未连接')
+        self.manual_receive_var = tk.BooleanVar(value=False)
         self.key_reveal_var = tk.BooleanVar(value=False)
         self.attachment_label_var = tk.StringVar(value='')
         self._build()
@@ -96,6 +98,10 @@ class CommunicationPanel(ttk.Frame):
         self.rowconfigure(1, weight=1)
         top = ttk.Frame(self)
         top.grid(row=0, column=0, sticky='ew', pady=(0, 8))
+        ttk.Button(top, text='验证工具', command=self.open_verifier).pack(side='right', padx=4)
+        TickCheckbutton(top, text='接收后手动解密', variable=self.manual_receive_var,
+                        background='#EEF3F6').pack(side='right', padx=8)
+
         ttk.Label(top, text='安全会话', style='Title.TLabel').pack(side='left')
         ttk.Label(top, text='文本与图片 · 认证加密', style='Muted.TLabel').pack(
             side='left', padx=(12, 0), pady=(8, 0))
@@ -174,8 +180,8 @@ class CommunicationPanel(ttk.Frame):
         identity = tk.Frame(composer, background='white')
         identity.grid(row=0, column=0, sticky='w', padx=(0, 8), pady=(0, 5))
         for role in ('A', 'B'):
-            button = tk.Button(identity, text=f'{role}端', width=5, relief='flat', bd=0,
-                               font=('Microsoft YaHei UI', 9, 'bold'), padx=7, pady=5,
+            button = tk.Button(identity, text=f'{role}端', width=4, relief='flat', bd=0,
+                               font=('Microsoft YaHei UI', 9, 'bold'), padx=4, pady=2,
                                command=lambda r=role: self.select_sender(r))
             button.pack(side='left', padx=(0, 4))
             self.buttons[role] = button
@@ -185,7 +191,7 @@ class CommunicationPanel(ttk.Frame):
                 ('choose_image', '图片', self.choose_image),
                 ('paste_image', '粘贴 Ctrl+V', self.paste_image)):
             button = tk.Button(tools, text=label, relief='flat', bd=0, background='#EDF2F5',
-                               foreground='#182D3D', padx=9, pady=4, command=callback)
+                               foreground='#182D3D', padx=6, pady=2, command=callback)
             button.pack(side='left', padx=(4, 0))
             self.buttons[key] = button
         input_card = tk.Frame(composer, background='#F7FAFB', highlightbackground=BORDER,
@@ -262,7 +268,7 @@ class CommunicationPanel(ttk.Frame):
             keytools, text='显示完整密钥', variable=self.key_reveal_var,
             command=self._render_key_panel, background='white')
         self.key_reveal_check.pack(side='left')
-        copy_keys = ttk.Button(keytools, text='复制密钥', command=self.copy_keys)
+        copy_keys = ttk.Button(keytools, text='导出密钥', command=self.copy_keys)
         copy_keys.pack(side='right')
         self.buttons['copy_keys'] = copy_keys
         tk.Label(keys, text='指纹=SHA-256(密钥字节)，用于比较，不是密钥本身。\n仅本机界面显示；通信导出不包含密钥。',
@@ -400,10 +406,13 @@ class CommunicationPanel(ttk.Frame):
     def _new_row(self):
         self.empty_chat.pack_forget()
         row = tk.Frame(self.chat_inner, background=CHAT_BG)
-        row.pack(fill='x', padx=12, pady=5)
+        row.pack(fill='x', padx=12, pady=5, **({'before': self._insert_before} if getattr(self, '_insert_before', None) else {}))
         return row
 
     def _append_text_record(self, record):
+        if record.get('pending'):
+            self._append_pending(record)
+            return
         row = self._new_row()
         align = 'w' if record['sender'] == 'A' else 'e'
         color = BUBBLE_A if record['sender'] == 'A' else BUBBLE_B
@@ -421,6 +430,7 @@ class CommunicationPanel(ttk.Frame):
             foreground='#135C75', font=('Microsoft YaHei UI', 8),
             command=lambda r=copy_record(record): self._show_packet(r))
         packet_button.pack(anchor='e')
+        self._verification_actions(bubble, record)
         self.chat_records.append(copy_record(record))
         self._scroll_to_end()
 
@@ -457,6 +467,7 @@ class CommunicationPanel(ttk.Frame):
                                foreground='#135C75', font=('Microsoft YaHei UI', 9),
                                command=callback)
             button.pack(side='left', padx=(0, 12))
+        self._verification_actions(bubble, record)
         public = copy_record(record)
         public['image_path'] = str(path)
         public['image'] = dict(meta)
@@ -554,6 +565,8 @@ class CommunicationPanel(ttk.Frame):
         self.status_var.set('当前报文明细已复制')
 
     def clear_chat(self):
+        if self.session is not None and self.session.exchange is not None:
+            self.session.exchange.discard_pending([r['pending_id'] for r in self.chat_records if r.get('pending')])
         for widget in self.chat_inner.winfo_children():
             widget.destroy()
         self.empty_chat = tk.Label(
@@ -758,6 +771,7 @@ class CommunicationPanel(ttk.Frame):
         if self.busy or self.closing or self.session is None or not self.session.ready:
             return
         sender = self.sender
+        self.session.exchange.manual_receive = self.manual_receive_var.get()
         if self.attachment is not None:
             data, meta = self.attachment
             self.status_var.set('正在认证加密并发送图片…')
@@ -825,16 +839,55 @@ class CommunicationPanel(ttk.Frame):
         if self.key_data is None:
             self.status_var.set('当前没有可复制的会话密钥')
             return
-        if not self.key_reveal_var.get():
-            self.status_var.set('请先勾选“显示完整密钥”，再复制')
-            return
-        value = (f'K(A端)={self.key_data["k_a_hex"]}\nK(B端)={self.key_data["k_b_hex"]}\n'
-                 f'AES(A→B)={self.key_data["a_to_b_aes_hex"]}\n'
-                 f'AES(B→A)={self.key_data["b_to_a_aes_hex"]}\n'
-                 f'Session={self.key_data["session_id_hex"]}')
+        value = json.dumps({'format': 'lc01-demo-keys-v1',
+                            **{k: v for k, v in self.key_data.items()
+                               if k.endswith('_hex')}}, ensure_ascii=False, indent=2)
         self.clipboard_clear()
         self.clipboard_append(value)
         self.status_var.set('已复制当前会话密钥；请勿在不可信环境传播')
+
+    def open_verifier(self):
+        from lc01_demo.ui.verification_window import VerificationWindow
+        VerificationWindow(self)
+
+    def _verification_actions(self, parent, record):
+        from lc01_demo.crypto.verification import bundle_from_record
+        def export(save=False):
+            data = json.dumps(bundle_from_record(record), ensure_ascii=False, indent=2)
+            if save:
+                path = filedialog.asksaveasfilename(parent=self, defaultextension='.json', initialfile='verification.json')
+                if path: Path(path).write_text(data, encoding='utf8')
+            else:
+                self.clipboard_clear(); self.clipboard_append(data)
+                self.status_var.set('验证数据已复制（不含密钥）')
+        actions = ttk.Frame(parent); actions.pack(anchor='w', pady=3)
+        ttk.Button(actions, text='复制验证数据', command=export).pack(side='left')
+        ttk.Button(actions, text='导出验证文件', command=lambda: export(True)).pack(side='left')
+
+    def _append_pending(self, record):
+        row = self._new_row()
+        ttk.Label(row, text=f'{record["sender"]} → {record["receiver"]} · 已收到密文，尚未认证解密').pack(anchor='w')
+        evidence = record['verification']
+        first = evidence['packets'][0]['packet_hex']
+        ttk.Label(row, text=f'{len(evidence["packets"])} 条加密记录 · '+first[:96]+'…', wraplength=560).pack(anchor='w')
+        self._verification_actions(row, record)
+        exchange = self.session.exchange
+        def decrypt():
+            if self.busy: return
+            def work():
+                result = exchange.decrypt_pending(record['pending_id'])
+                meta = path = None
+                if result.get('ok') and result['kind'] == 'file':
+                    data = exchange.payload(result['payload_id'])
+                    meta = validate_image(data, result['file_name'])
+                    path = self._persist_attachment(data, meta)
+                return result, meta, path, row
+            self._start_work('manual_decrypt', work)
+        decrypt_button = ttk.Button(row, text='解密', command=decrypt)
+        decrypt_button.pack(anchor='w', pady=4)
+        row.decrypt_button = decrypt_button
+        self.chat_records.append(copy_record(record))
+        self._scroll_to_end()
 
     def view_image(self, path):
         path = Path(path)
@@ -930,19 +983,38 @@ class CommunicationPanel(ttk.Frame):
                 self.connection_var.set('已连接')
                 self.connection_badge.configure(background='#E6F3EB', foreground='#176443')
                 self.status_var.set('安全会话已建立 · 芯片1签名已由芯片2验签 · 密钥确认通过')
+        elif kind == 'manual_decrypt':
+            if error:
+                self.status_var.set('认证解密失败，未交付内容：'+str(error))
+            else:
+                record, meta, path, row = result
+                if record.get('ok'):
+                    self.chat_records[:] = [r for r in self.chat_records if not (r.get('pending') and r.get('pending_id') not in getattr(self.session.exchange, '_pending', {}))]
+                    self._insert_before = row
+                    try:
+                        if record['kind'] == 'text': self._append_text_record(record)
+                        else: self._append_image_record(record, meta, path)
+                    finally:
+                        self._insert_before = None
+                    row.destroy()
+                self.status_var.set(record.get('message', '解密完成'))
         elif kind == 'send_text':
             if error:
                 self.status_var.set(f'文本发送失败：{error}')
             else:
                 self._append_text_record(result)
                 self.message_input.delete('1.0', 'end')
-                self.status_var.set('文本已通过认证解密并交付')
+                self.status_var.set(result.get('message', '文本处理完成'))
         elif kind == 'send_image':
             if error:
                 self.status_var.set(f'图片发送失败：{error}')
             else:
                 record, meta, path = result
-                if record.get('ok'):
+                if record.get('pending'):
+                    self._append_pending(record)
+                    self.clear_attachment()
+                    self.status_var.set('图片密文已收到，等待解密')
+                elif record.get('ok'):
                     self._append_image_record(record, meta, path)
                     self.clear_attachment()
                     self.status_var.set('图片已认证解密并通过SHA-256校验')

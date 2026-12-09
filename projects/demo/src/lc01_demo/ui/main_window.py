@@ -106,7 +106,7 @@ class DemoApp:
         style.configure('Muted.TLabel', foreground=MUTED)
         style.configure('Title.TLabel', font=('Microsoft YaHei UI', 20, 'bold'))
         style.configure('Section.TLabel', font=('Microsoft YaHei UI', 12, 'bold'))
-        style.configure('TButton', padding=(12, 7), borderwidth=1)
+        style.configure('TButton', padding=(7, 3), borderwidth=1)
         style.map('TButton', foreground=[('disabled', '#77858E')])
         style.configure('Primary.TButton', foreground='white', background=ACCENT)
         style.map('Primary.TButton', background=[('disabled', '#CBD7DD'), ('active', '#0C485D')],
@@ -128,13 +128,13 @@ class DemoApp:
         self.mode_bar = tk.Frame(self.mode_shell, background=BG)
         self.mode_bar.pack(fill='x', pady=(0, 5))
         self.demo_mode_button = tk.Button(
-            self.mode_bar, text='算法演示', width=18, height=1, relief='flat', bd=0,
-            font=('Microsoft YaHei UI', 10, 'bold'), padx=10, pady=7,
+            self.mode_bar, text='算法演示', width=12, height=1, relief='flat', bd=0,
+            font=('Microsoft YaHei UI', 10, 'bold'), padx=6, pady=3,
             command=lambda: self.select_mode('demo'))
         self.demo_mode_button.pack(side='left', padx=(0, 6))
         self.communication_mode_button = tk.Button(
-            self.mode_bar, text='文本加密通信', width=18, height=1, relief='flat', bd=0,
-            font=('Microsoft YaHei UI', 10, 'bold'), padx=10, pady=7,
+            self.mode_bar, text='文本加密通信', width=12, height=1, relief='flat', bd=0,
+            font=('Microsoft YaHei UI', 10, 'bold'), padx=6, pady=3,
             command=lambda: self.select_mode('communication'))
         self.communication_mode_button.pack(side='left')
         self.page_stack = ttk.Frame(self.mode_shell)

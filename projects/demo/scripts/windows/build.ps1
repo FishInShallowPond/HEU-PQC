@@ -12,7 +12,7 @@ try {
     $buildArguments=@('--clean','--noconfirm','--onefile','--windowed','--noupx',
         '--exclude-module','numpy','--paths','src',
         '--additional-hooks-dir','packaging/pyinstaller/hooks',
-        '--name','LC01_DualChip_Demo_v3.2','--distpath',$OutputDirectory,
+        '--name','LC01_DualChip_Demo_v3.3','--distpath',$OutputDirectory,
         '--workpath','build/pyinstaller','--specpath','build')
     # Conda cryptography uses dynamic OpenSSL. Do not pick same-named DLLs
     # from unrelated applications on PATH (for example Poppler or Git).

@@ -329,137 +329,146 @@ class TextExchange:
             elif fault == 'file_drop_end':
                 delivery = [item for item in delivery if item[0] != RECORD_FILE_END]
 
-            record = {'time': datetime.now(timezone.utc).isoformat(timespec='milliseconds'),
-                      'kind': 'file', 'sender': sender,
-                      'receiver': 'B' if sender == 'A' else 'A',
-                      'file_name': filename, 'mime': mime, 'file_size': len(data),
-                      'sha256': digest.hex(), 'chunk_count': chunk_count,
-                      'first_sequence': None, 'last_sequence': None,
-                      'fault': fault, 'replay': False, 'ok': False,
-                      'error_code': '', 'message': '', 'packet_summaries': [],
-                      'packet_details': []}
-            state = None
-            received = bytearray()
-            end_seen = False
-            last_actual = None
-            chunk_index = -1
-            try:
-                for position, (record_type, original) in enumerate(delivery):
-                    actual = bytearray(original)
-                    if record_type == RECORD_FILE_END and fault == 'file_end_tag':
-                        actual[-1] ^= 1
-                    if record_type == RECORD_FILE_CHUNK:
-                        if fault == 'file_chunk_tag':
-                            actual[-1] ^= 1
-                        elif fault == 'file_chunk_ciphertext':
-                            actual[HEADER.size] ^= 1
-                    actual = bytes(actual)
-                    last_actual = actual
-                    plain = receiver.decrypt(actual, expected_type=record_type)
-                    _, _, _, _, _, sequence, _ = HEADER.unpack(actual[:HEADER.size])
-                    record['packet_summaries'].append({
-                        'sequence': sequence, 'type': record_type,
-                        'header_hex': actual[:HEADER.size].hex().upper(),
-                        'encrypted_bytes': len(actual) - HEADER.size,
-                        'faulted': actual != original})
-                    if record_type == RECORD_FILE_CHUNK:
-                        chunk_index += 1
-                    detail = {
-                        'sequence': sequence, 'type': record_type,
-                        'block_index': chunk_index if record_type == RECORD_FILE_CHUNK else None,
-                        'nonce_hex': (source._tx_prefix + sequence.to_bytes(8, 'big')).hex().upper(),
-                        'header_hex': actual[:HEADER.size].hex().upper(),
-                        'ciphertext_hex': actual[HEADER.size:-16].hex().upper(),
-                        'tag_hex': actual[-16:].hex().upper(),
-                        'faulted': actual != original}
-                    if actual != original:
-                        detail['delivered_packet_hex'] = actual.hex().upper()
-                    record['packet_details'].append(detail)
-                    if record['first_sequence'] is None:
-                        record['first_sequence'] = sequence
-                    record['last_sequence'] = sequence
-                    if record_type == RECORD_FILE_BEGIN:
-                        if state is not None:
-                            raise TextSecurityError('invalid_file_record', '重复的文件开始记录')
-                        version, received_id, total, declared_digest, chunk_size, declared_chunks, mime_len, name_len = _FILE_BEGIN.unpack_from(plain)
-                        strings_start = _FILE_BEGIN.size
-                        if version != 1 or chunk_size != FILE_CHUNK_BYTES:
-                            raise TextSecurityError('invalid_file_record', '文件元数据版本或分块大小无效')
-                        if total > MAX_FILE_BYTES or total < 0 or declared_chunks != (total + chunk_size - 1) // chunk_size:
-                            raise TextSecurityError('invalid_file_record', '文件长度或分块数无效')
-                        mime_raw, after_mime = _take_bytes(plain, strings_start, mime_len)
-                        name_raw, end_offset = _take_bytes(plain, after_mime, name_len)
-                        if end_offset != len(plain):
-                            raise TextSecurityError('invalid_file_record', '文件开始记录含多余数据')
-                        try:
-                            received_mime = mime_raw.decode('ascii')
-                            received_name = name_raw.decode('utf-8')
-                        except UnicodeError as exc:
-                            raise TextSecurityError('invalid_file_record', '文件名或MIME编码无效') from exc
-                        _file_metadata(received_name, received_mime)
-                        state = {'id': received_id, 'total': total,
-                                 'digest': declared_digest, 'chunk_size': chunk_size,
-                                 'chunk_count': declared_chunks, 'mime': received_mime,
-                                 'name': received_name, 'chunks': 0}
-                    elif record_type == RECORD_FILE_CHUNK:
-                        if state is None or end_seen:
-                            raise TextSecurityError('invalid_file_record', '未开始或已结束的文件块')
-                        if len(plain) < _FILE_CHUNK.size:
-                            raise TextSecurityError('invalid_file_record', '文件块头不完整')
-                        received_id, index, offset = _FILE_CHUNK.unpack_from(plain)
-                        chunk = plain[_FILE_CHUNK.size:]
-                        if received_id != state['id']:
-                            raise TextSecurityError('wrong_file', '文件块编号与当前传输不符')
-                        if index != state['chunks'] or offset != len(received):
-                            raise TextSecurityError('file_order_error', '文件块重复、乱序或偏移错误')
-                        if not chunk or len(chunk) > state['chunk_size']:
-                            raise TextSecurityError('invalid_file_record', '文件块长度无效')
-                        if len(received) + len(chunk) > state['total']:
-                            raise TextSecurityError('invalid_file_record', '文件块超过声明总长度')
-                        received.extend(chunk)
-                        state['chunks'] += 1
-                    else:
-                        if state is None or end_seen:
-                            raise TextSecurityError('invalid_file_record', '无对应开始记录的文件结束')
-                        received_id, declared_chunks, total, declared_digest = _FILE_END.unpack(plain)
-                        if (received_id != state['id'] or declared_chunks != state['chunk_count']
-                                or total != state['total'] or state['chunks'] != state['chunk_count']
-                                or len(received) != state['total']):
-                            raise TextSecurityError('incomplete_file', '文件结束记录与已收块/长度不一致')
-                        actual_digest = hashlib.sha256(received).digest()
-                        if (not hmac.compare_digest(declared_digest, actual_digest)
-                                or not hmac.compare_digest(state['digest'], actual_digest)):
-                            raise TextSecurityError('file_digest_mismatch', '整文件SHA-256不一致，拒绝交付')
-                        end_seen = True
-                if not end_seen:
-                    raise TextSecurityError('incomplete_file', '文件传输未收到有效结束记录')
-            except TextSecurityError as exc:
-                received.clear()
-                record.update(error_code=exc.code, message=str(exc))
-                self.history.append(record)
-                self._last = (sender, packets[-1][1], last_actual or packets[-1][1],
-                              packets[-1][0])
-                self.close()
-                return copy.deepcopy(record)
-            except Exception as exc:
-                received.clear()
-                self._terminal_error = {'code': 'file_internal_error', 'sender': sender,
-                                        'message': str(exc)}
-                record.update(error_code='internal_error',
-                              message='文件处理内部异常，未交付：' + str(exc))
-                self.history.append(record)
-                self.close()
-                raise
+            total = len(data)
+            if getattr(self, 'manual_receive', False):
+                return self._defer(sender, delivery, lambda endpoint: self._receive_file(
+                    sender, filename, mime, total, digest, chunk_count, packets, delivery, fault, endpoint),
+                    {'kind': 'file', 'sender': sender, 'receiver': 'B' if sender == 'A' else 'A', 'file_name': filename})
+            return self._receive_file(sender, filename, mime, total, digest, chunk_count, packets, delivery, fault, receiver)
 
-            payload_id = transfer_id.hex().upper()
-            self._payloads[payload_id] = bytes(received)
+    def _receive_file(self, sender, filename, mime, total, digest, chunk_count, packets, delivery, fault, receiver):
+        source = self._a if sender == 'A' else self._b
+        record = {'time': datetime.now(timezone.utc).isoformat(timespec='milliseconds'),
+                  'kind': 'file', 'sender': sender,
+                  'receiver': 'B' if sender == 'A' else 'A',
+                  'file_name': filename, 'mime': mime, 'file_size': total,
+                  'sha256': digest.hex(), 'chunk_count': chunk_count,
+                  'first_sequence': None, 'last_sequence': None,
+                  'fault': fault, 'replay': False, 'ok': False,
+                  'error_code': '', 'message': '', 'packet_summaries': [],
+                  'packet_details': []}
+        state = None
+        received = bytearray()
+        end_seen = False
+        last_actual = None
+        chunk_index = -1
+        try:
+            for position, (record_type, original) in enumerate(delivery):
+                actual = bytearray(original)
+                if record_type == RECORD_FILE_END and fault == 'file_end_tag':
+                    actual[-1] ^= 1
+                if record_type == RECORD_FILE_CHUNK:
+                    if fault == 'file_chunk_tag':
+                        actual[-1] ^= 1
+                    elif fault == 'file_chunk_ciphertext':
+                        actual[HEADER.size] ^= 1
+                actual = bytes(actual)
+                last_actual = actual
+                plain = receiver.decrypt(actual, expected_type=record_type)
+                _, _, _, _, _, sequence, _ = HEADER.unpack(actual[:HEADER.size])
+                record['packet_summaries'].append({
+                    'sequence': sequence, 'type': record_type,
+                    'header_hex': actual[:HEADER.size].hex().upper(),
+                    'encrypted_bytes': len(actual) - HEADER.size,
+                    'faulted': actual != original})
+                if record_type == RECORD_FILE_CHUNK:
+                    chunk_index += 1
+                detail = {
+                    'sequence': sequence, 'type': record_type,
+                    'block_index': chunk_index if record_type == RECORD_FILE_CHUNK else None,
+                    'nonce_hex': (source._tx_prefix + sequence.to_bytes(8, 'big')).hex().upper(),
+                    'header_hex': actual[:HEADER.size].hex().upper(),
+                    'ciphertext_hex': actual[HEADER.size:-16].hex().upper(),
+                    'tag_hex': actual[-16:].hex().upper(),
+                    'faulted': actual != original}
+                if actual != original:
+                    detail['delivered_packet_hex'] = actual.hex().upper()
+                record['packet_details'].append(detail)
+                if record['first_sequence'] is None:
+                    record['first_sequence'] = sequence
+                record['last_sequence'] = sequence
+                if record_type == RECORD_FILE_BEGIN:
+                    if state is not None:
+                        raise TextSecurityError('invalid_file_record', '重复的文件开始记录')
+                    version, received_id, total, declared_digest, chunk_size, declared_chunks, mime_len, name_len = _FILE_BEGIN.unpack_from(plain)
+                    strings_start = _FILE_BEGIN.size
+                    if version != 1 or chunk_size != FILE_CHUNK_BYTES:
+                        raise TextSecurityError('invalid_file_record', '文件元数据版本或分块大小无效')
+                    if total > MAX_FILE_BYTES or total < 0 or declared_chunks != (total + chunk_size - 1) // chunk_size:
+                        raise TextSecurityError('invalid_file_record', '文件长度或分块数无效')
+                    mime_raw, after_mime = _take_bytes(plain, strings_start, mime_len)
+                    name_raw, end_offset = _take_bytes(plain, after_mime, name_len)
+                    if end_offset != len(plain):
+                        raise TextSecurityError('invalid_file_record', '文件开始记录含多余数据')
+                    try:
+                        received_mime = mime_raw.decode('ascii')
+                        received_name = name_raw.decode('utf-8')
+                    except UnicodeError as exc:
+                        raise TextSecurityError('invalid_file_record', '文件名或MIME编码无效') from exc
+                    _file_metadata(received_name, received_mime)
+                    state = {'id': received_id, 'total': total,
+                             'digest': declared_digest, 'chunk_size': chunk_size,
+                             'chunk_count': declared_chunks, 'mime': received_mime,
+                             'name': received_name, 'chunks': 0}
+                elif record_type == RECORD_FILE_CHUNK:
+                    if state is None or end_seen:
+                        raise TextSecurityError('invalid_file_record', '未开始或已结束的文件块')
+                    if len(plain) < _FILE_CHUNK.size:
+                        raise TextSecurityError('invalid_file_record', '文件块头不完整')
+                    received_id, index, offset = _FILE_CHUNK.unpack_from(plain)
+                    chunk = plain[_FILE_CHUNK.size:]
+                    if received_id != state['id']:
+                        raise TextSecurityError('wrong_file', '文件块编号与当前传输不符')
+                    if index != state['chunks'] or offset != len(received):
+                        raise TextSecurityError('file_order_error', '文件块重复、乱序或偏移错误')
+                    if not chunk or len(chunk) > state['chunk_size']:
+                        raise TextSecurityError('invalid_file_record', '文件块长度无效')
+                    if len(received) + len(chunk) > state['total']:
+                        raise TextSecurityError('invalid_file_record', '文件块超过声明总长度')
+                    received.extend(chunk)
+                    state['chunks'] += 1
+                else:
+                    if state is None or end_seen:
+                        raise TextSecurityError('invalid_file_record', '无对应开始记录的文件结束')
+                    received_id, declared_chunks, total, declared_digest = _FILE_END.unpack(plain)
+                    if (received_id != state['id'] or declared_chunks != state['chunk_count']
+                            or total != state['total'] or state['chunks'] != state['chunk_count']
+                            or len(received) != state['total']):
+                        raise TextSecurityError('incomplete_file', '文件结束记录与已收块/长度不一致')
+                    actual_digest = hashlib.sha256(received).digest()
+                    if (not hmac.compare_digest(declared_digest, actual_digest)
+                            or not hmac.compare_digest(state['digest'], actual_digest)):
+                        raise TextSecurityError('file_digest_mismatch', '整文件SHA-256不一致，拒绝交付')
+                    end_seen = True
+            if not end_seen:
+                raise TextSecurityError('incomplete_file', '文件传输未收到有效结束记录')
+        except TextSecurityError as exc:
+            received.clear()
+            record.update(error_code=exc.code, message=str(exc))
+            self.history.append(record)
             self._last = (sender, packets[-1][1], last_actual or packets[-1][1],
                           packets[-1][0])
-            record.update(ok=True, payload_id=payload_id,
-                          received_sha256=hashlib.sha256(received).hexdigest(),
-                          message=f'文件认证解密完成并通过SHA-256校验（{chunk_count}块）')
-            self.history.append(record)
+            self.close()
             return copy.deepcopy(record)
+        except Exception as exc:
+            received.clear()
+            self._terminal_error = {'code': 'file_internal_error', 'sender': sender,
+                                    'message': str(exc)}
+            record.update(error_code='internal_error',
+                          message='文件处理内部异常，未交付：' + str(exc))
+            self.history.append(record)
+            self.close()
+            raise
+
+        payload_id = state['id'].hex().upper()
+        self._payloads[payload_id] = bytes(received)
+        self._last = (sender, packets[-1][1], last_actual or packets[-1][1],
+                      packets[-1][0])
+        record.update(ok=True, payload_id=payload_id,
+                      received_sha256=hashlib.sha256(received).hexdigest(),
+                      message=f'文件认证解密完成并通过SHA-256校验（{chunk_count}块）')
+        self.history.append(record)
+        return copy.deepcopy(record)
 
     def payload(self, payload_id):
         """Return verified binary payload for local chat preview/download."""
@@ -485,8 +494,8 @@ class TextExchange:
                 'both_directions_confirmed': all(item['ok'] for item in self._confirmations.values()),
             }
 
-    def _deliver(self, sender, original, actual, text, fault, replay):
-        receiver = self._b if sender == 'A' else self._a
+    def _deliver(self, sender, original, actual, text, fault, replay, receiver_override=None):
+        receiver = receiver_override or (self._b if sender == 'A' else self._a)
         source = self._a if sender == 'A' else self._b
         _, _, _, _, _, sequence, _ = HEADER.unpack(original[:HEADER.size])
         record = {'time': datetime.now(timezone.utc).isoformat(timespec='milliseconds'),
@@ -501,6 +510,9 @@ class TextExchange:
                   'tag_hex': original[-16:].hex().upper(),
                   'original_packet_hex': original.hex().upper(),
                   'delivered_packet_hex': actual.hex().upper()}
+        if getattr(self, 'manual_receive', False) and receiver_override is None:
+            return self._defer(sender, [(RECORD_TEXT, actual)],
+                lambda endpoint: self._deliver(sender, original, actual, None, fault, replay, endpoint), record)
         try:
             plain = receiver.decrypt(actual)
             received = plain.decode('utf-8')
@@ -519,6 +531,60 @@ class TextExchange:
             raise
         self.history.append(record)
         return copy.deepcopy(record)
+
+    def _defer(self, sender, packets, callback, record):
+        receiver = self._b if sender == 'A' else self._a
+        snapshot = copy.copy(receiver)
+        bundle = {'format': 'lc01-demo-verification-v1', 'kind': record['kind'], 'packets': []}
+        sequence, total = receiver._rx_sequence, receiver._rx_bytes
+        for kind, packet in packets:
+            if len(packet) < HEADER.size + 16:
+                raise TextSecurityError('invalid_record', '报文截断')
+            magic, version, actual_kind, direction, sid, seq, size = HEADER.unpack(packet[:HEADER.size])
+            if (magic != b'LC3T' or version != 1 or actual_kind != kind or sid != receiver.session_id
+                    or direction != (1 if sender == 'B' else 0) or seq != sequence
+                    or size != len(packet)-HEADER.size or not 16 <= size <= MAX_TEXT_BYTES+16):
+                self.close()
+                raise TextSecurityError('invalid_record', '待解密报文头、方向或序号无效')
+            total += size-16
+            sequence += 1
+            if sequence > MAX_RECORDS or total > MAX_SESSION_BYTES:
+                self.close()
+                raise TextSecurityError('key_limit', '接收限额已达')
+            bundle['packets'].append({'packet_hex': packet.hex().upper(),
+                'nonce_hex': (receiver._rx_prefix + seq.to_bytes(8, 'big')).hex().upper()})
+        receiver._rx_sequence, receiver._rx_bytes = sequence, total
+        token = secrets.token_hex(16)
+        if not hasattr(self, '_pending'): self._pending = {}
+        self._pending[token] = (snapshot, callback)
+        record = copy.deepcopy(record)
+        record.update(pending_id=token, pending=True, ok=False, verification=bundle,
+                      message='已收到密文，等待手动认证解密')
+        record.pop('sent_text', None)
+        self.history.append(record)
+        return copy.deepcopy(record)
+
+    def discard_pending(self, tokens):
+        with self._lock:
+            for token in tokens:
+                pending = getattr(self, '_pending', {}).pop(token, None)
+                if pending: pending[0].close()
+                for item in self.history:
+                    if item.get('pending_id') == token:
+                        item.update(pending=False, message='聊天已清空，待解密消息已丢弃')
+
+    def decrypt_pending(self, token):
+        with self._lock:
+            self._require_ready()
+            endpoint, callback = self._pending.pop(token)
+            try:
+                result = callback(endpoint)
+                for item in self.history:
+                    if item.get('pending_id') == token:
+                        item.update(pending=False, decryption_ok=result.get('ok'), message=result.get('message'))
+                return result
+            finally:
+                endpoint.close()
 
     def export_data(self):
         with self._lock:
@@ -547,6 +613,8 @@ class TextExchange:
 
     def close(self):
         with self._lock:
+            for endpoint, _ in getattr(self, '_pending', {}).values(): endpoint.close()
+            self._pending = {}
             self._closed = True
             self._a.close()
             self._b.close()

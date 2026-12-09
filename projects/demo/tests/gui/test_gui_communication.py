@@ -284,6 +284,45 @@ class GuiCommunicationTests(unittest.TestCase):
             self.assertIsNone(self.panel._poll_id)
             self.assertIsNone(self.app._poll_id)
 
+    def test_manual_text_image_and_standalone_verification_window(self):
+        self.start()
+        self.panel.manual_receive_var.set(True)
+        self.send_text('A', '手动文本')
+        pending = self.panel.chat_records[-1]
+        self.assertTrue(pending['pending'])
+        self.assertIsNone(pending['received_text'])
+        row = next(w for w in self.panel.chat_inner.winfo_children() if hasattr(w, 'decrypt_button'))
+        row.decrypt_button.invoke(); self.idle()
+        self.assertEqual(self.panel.chat_records[-1]['received_text'], '手动文本')
+        data = png_bytes(); source = Path(self.temporary.name)/'manual.png'; source.write_bytes(data)
+        self.panel.attach_image_path(source); self.panel.send_current(); self.idle()
+        self.assertEqual(self.panel.image_messages, [])
+        row = next(w for w in self.panel.chat_inner.winfo_children() if hasattr(w, 'decrypt_button'))
+        row.decrypt_button.invoke(); self.idle()
+        self.assertEqual(Path(self.panel.image_messages[-1]['image_path']).read_bytes(), data)
+        from lc01_demo.ui.verification_window import VerificationWindow
+        from lc01_demo.crypto.verification import bundle_from_record
+        import json
+        window = VerificationWindow(self.root)
+        window.key.insert(0, self.panel.key_data['a_to_b_aes_hex'])
+        window.evidence.insert('1.0', json.dumps(bundle_from_record(self.panel.image_messages[-1])))
+        window.decrypt()
+        def wait_for_verification():
+            deadline = time.monotonic() + 20
+            while window.future is not None:
+                self.root.update()
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.003)
+        pending = window.future
+        window.decrypt()
+        self.assertIs(window.future, pending)
+        wait_for_verification()
+        self.assertEqual(window.result['data'], data)
+        window.key.delete(0, 'end'); window.key.insert(0, '00'*32); window.decrypt()
+        wait_for_verification()
+        self.assertIsNone(window.result)
+        window.destroy()
+
 
 if __name__ == '__main__':
     unittest.main()

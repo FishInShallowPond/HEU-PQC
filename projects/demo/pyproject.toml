@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lc01-demo"
-version = "3.2.0"
+version = "3.3.0"
 description = "LC01 dual-chip algorithm and encrypted chat demonstration"
 readme = "README.md"
 requires-python = ">=3.10"

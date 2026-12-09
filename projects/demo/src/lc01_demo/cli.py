@@ -258,6 +258,7 @@ def smoke_test(root, app, screenshot_path=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description='LC01 双芯片桌面演示')
+    parser.add_argument('--verify', action='store_true', help='独立报文解密验证工具')
     parser.add_argument('--simulate', action='store_true', help='显式启用流程模拟，不连接硬件')
     parser.add_argument('--smoke-test', action='store_true', help='隐藏窗口运行双模式 GUI 模拟测试，成功返回0')
     parser.add_argument('--screenshot', metavar='PATH', help='可选：使用 Pillow 将窗口截图保存到指定路径')
@@ -266,6 +267,15 @@ def main(argv=None):
     from lc01_demo.ui.main_window import DemoApp
 
     root = tk.Tk()
+    if args.verify:
+        from lc01_demo.ui.verification_window import VerificationWindow
+        root.withdraw()
+        window = VerificationWindow(root)
+        window.protocol('WM_DELETE_WINDOW', root.destroy)
+        if args.smoke_test: root.after(300, root.destroy)
+        root.mainloop()
+        return 0
+
     if args.smoke_test:
         root.withdraw()
     app = DemoApp(root, simulate=args.simulate or args.smoke_test)
