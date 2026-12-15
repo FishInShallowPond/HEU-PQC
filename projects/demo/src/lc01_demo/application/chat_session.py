@@ -1,4 +1,4 @@
-"""v3.2 one-click chip-1 signature proof, fresh chip KEM and chat AEAD.
+"""Local KEM, encrypted handshake, and directional application traffic.
 
 The signature proves that the current session's signing key is present in chip 1
 and was accepted by chip 2. No long-term trust store is used.
@@ -15,19 +15,19 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from lc01_demo.device.ch9102 import ResetTiming
 from lc01_demo.device.profiles import PROFILES
 from lc01_demo.device.protocol import ChipClient, ProtocolError, SerialTransport, normal_order
-from lc01_demo.crypto.records import TextExchange, TextSecurityError
+from lc01_demo.crypto.handshake import HandshakeEndpoint, HandshakeMessage
+from lc01_demo.crypto.records import DEFAULT_RECORD_CIPHER, TextExchange, TextSecurityError, record_cipher
 
 TIMEZONE = timezone(timedelta(hours=8))
-PROTOCOL = b'LC01-COMM-v3.2'
+PROTOCOL = b'LC01-COMM-v4'
 SECRET_COMMANDS = ('读取私钥', '装载私钥', '密钥封装', '密钥解封装')
 
 
 class AuthenticationRejected(RuntimeError):
-    def __init__(self, phase, message):
-        super().__init__(message)
-        self.phase = phase
+    pass
 
 
 class _Stopped(RuntimeError):
@@ -45,12 +45,15 @@ class CommunicationConfig:
     command_timeout: float = 20.0
     command_interval: float = 0.08
     simulate: bool = False
+    reset_timing: ResetTiming = ResetTiming()
+    symmetric_algorithm: str = DEFAULT_RECORD_CIPHER
 
     def validate(self):
         if self.signature_algorithm not in PROFILES or PROFILES[self.signature_algorithm].family != 'signature':
             raise ValueError('签名算法必须是现有数字签名配置')
         if self.kem_algorithm not in PROFILES or PROFILES[self.kem_algorithm].family != 'kem':
             raise ValueError('共享密钥算法必须是现有KEM配置')
+        record_cipher(self.symmetric_algorithm)
         if type(self.simulate) is not bool:
             raise ValueError('simulate必须是布尔值')
         if not self.simulate:
@@ -66,6 +69,8 @@ class CommunicationConfig:
         if (not isinstance(self.command_interval, (int, float)) or isinstance(self.command_interval, bool)
                 or not math.isfinite(self.command_interval) or self.command_interval < 0):
             raise ValueError('命令间隔必须为非负有限数')
+        if not isinstance(self.reset_timing, ResetTiming):
+            raise ValueError('复位时间须使用 ResetTiming')
         return self
 
 
@@ -86,9 +91,9 @@ def _pack(label, values):
     return b''.join(parts)
 
 
-def _proof_message(label, context):
+def _proof_message(transcript_hash):
     """Existing signature API accepts 1..1000B, excluding multiples of 8."""
-    return b'\x31' + hashlib.sha256(_pack(label, (context, b'A>B'))).digest()
+    return b'\x31' + hashlib.sha256(_pack('certificate-verify', (b'A>B', transcript_hash))).digest()
 
 
 class _ChipPair:
@@ -117,7 +122,7 @@ class _ChipPair:
                 transport.connect()
                 client = ChipClient(transport, profile, chip, self._trace)
                 self.clients.append(client)
-                client.initialize()
+                self._initialize(client, profile)
         except Exception:
             self.close()
             raise
@@ -142,9 +147,17 @@ class _ChipPair:
                         tx_redacted=False, rx_redacted=False)
         self.trace_sink(safe)
 
-    def configure(self, profile):
+    def _initialize(self, client, profile):
+        if hasattr(client.transport, 'reset_lc01'):
+            self.emit({'type': 'log', 'message': f'芯片{client.chip}：GPIO4 复位，重新初始化 {profile.name}'})
+        client.initialize(profile, reset_timing=self.config.reset_timing)
+
+    def configure(self, profile, *, reset=False):
         for client in self.clients:
-            client.configure_profile(profile)
+            if reset and hasattr(client.transport, 'reset_lc01'):
+                self._initialize(client, profile)
+            else:
+                client.configure_profile(profile)
         self.profile = profile
         self.emit({'type': 'log', 'message': f'两块芯片已配置：{profile.name}'})
 
@@ -241,9 +254,10 @@ class CommunicationSession:
                     raise RuntimeError('通信会话已关闭')
                 if self.exchange is not None:
                     return self
-            self._status('connecting', '一键通信：打开两路本地串口…')
+            self._status('connecting', '初始化逻辑端点 A / B' if self.config.simulate
+                         else '初始化两路 LC01 控制通道')
             try:
-                pair = _ChipPair(self.config, PROFILES[self.config.signature_algorithm],
+                pair = _ChipPair(self.config, PROFILES[self.config.kem_algorithm],
                                  self.transport_factory, self.emit, self._trace_append)
             except Exception as exc:
                 self._fail_from(exc)
@@ -262,7 +276,7 @@ class CommunicationSession:
                         raise RuntimeError('连接已取消')
                     self.exchange = exchange
                     self.epochs.append(epoch)
-                self._status('ready', '芯片1签名已由芯片2验签，KEM与共享密钥确认通过；可以开始文本和图片对话')
+                self._status('ready', f'握手完成 · {self.config.symmetric_algorithm} 应用记录层就绪')
                 return self
             except Exception as exc:
                 self._fail_from(exc)
@@ -270,31 +284,15 @@ class CommunicationSession:
         finally:
             self._operation_lock.release()
 
-    def _run_handshake(self, pair):
+    def _run_handshake(self, pair, *, reset_first=False):
         self._check_stop()
         signature = PROFILES[self.config.signature_algorithm]
         kem = PROFILES[self.config.kem_algorithm]
-        pair.configure(signature)
-
-        self._status('signature', '生成本次芯片1签名密钥，芯片1签名，芯片2实际验签…')
-        pair.clients[0].generate_keypair()
-        session_pk_raw = pair.clients[0].read_public_key()
-        session_sk_raw = pair.read_private(pair.clients[0])
+        symmetric_algorithm = self.config.symmetric_algorithm
+        if reset_first:
+            pair.configure(kem, reset=True)
         handshake_id, challenge = secrets.token_bytes(16), secrets.token_bytes(32)
-        signing_context = _pack('session-signing-context', (
-            signature.key, self.config.simulate, self.config.kem_algorithm,
-            handshake_id, challenge,
-            hashlib.sha256(normal_order(session_pk_raw)).digest()))
-        proofs = []
-        first = self._sign_on_one_verify_on_two(
-            pair, session_sk_raw, session_pk_raw, signing_context,
-            'session_signing', '芯片1本次签名被芯片2实际拒绝', proofs)
-        self._check_stop()
-        signing_proof_digest = hashlib.sha256(
-            _pack('session-signing-proof', (bytes.fromhex(first['signature_hex']),))).digest()
-
-        self._status('kem', '切换到密钥封装配置，芯片1生成KEM密钥并完成封装/解封装…')
-        pair.configure(kem)
+        self._status('kem', f'KEM 密钥建立 · {kem.name} 封装与解封装')
         pair.clients[0].generate_keypair()
         pk_raw = pair.clients[0].read_public_key()
         kem_sk_raw = pair.read_private(pair.clients[0])
@@ -305,33 +303,44 @@ class CommunicationSession:
         self._check_stop()
         pk, ct = normal_order(pk_raw), normal_order(ct_raw)
         key_a, key_b = normal_order(ka_raw), normal_order(kb_raw)
+        kem_transcript = _pack('kem-exchange', (
+            handshake_id, challenge, self.config.simulate, signature.key, kem.key,
+            symmetric_algorithm, pk, ct))
 
-        self._status('binding', '切回签名配置，芯片1签名本次KEM结果并由芯片2验签…')
-        pair.configure(signature)
-        binding_context = _pack('kem-binding-context', (
-            signing_context, signing_proof_digest, pk, ct, kem.key))
-        second = self._sign_on_one_verify_on_two(
-            pair, session_sk_raw, session_pk_raw, binding_context,
-            'key_binding', '本次KEM结果签名被芯片2实际拒绝', proofs)
+        self._status('signature', f'握手消息保护 · 派生握手密钥，执行 {signature.name} 签名与验签')
+        with HandshakeEndpoint('A', key_a, kem_transcript, symmetric_algorithm) as a, \
+                HandshakeEndpoint('B', key_b, kem_transcript, symmetric_algorithm) as b:
+            pair.configure(signature, reset=True)
+            public_key, proof, messages = self._authenticate_handshake(pair, a, b)
+            self._check_stop()
+            self._status('confirm', '握手完整性确认 · 认证解密双向 Finished，校验握手摘要 HMAC')
+            a_finished = a.seal_finished()
+            b.verify_finished(a_finished)
+            b_finished = b.seal_finished()
+            a.verify_finished(b_finished)
+            messages.extend((
+                self._handshake_record('Finished', 'A', a_finished),
+                self._handshake_record('Finished', 'B', b_finished),
+            ))
+            self._status('traffic', '双向 Finished 验证通过 · 派生应用流量密钥')
+            application_secrets = (a.application_secret(), b.application_secret())
+            transcripts = (a.transcript_hash, b.transcript_hash)
+            fingerprints = {'a_to_b': a.send_key_fingerprint, 'b_to_a': b.send_key_fingerprint}
+
         self._check_stop()
-        binding_digest = hashlib.sha256(_pack('verified-kem-binding', (
-            binding_context, bytes.fromhex(first['signature_hex']),
-            bytes.fromhex(second['signature_hex'])))).digest()
-        pair.configure(kem)
-
-        self._status('confirm', '使用各自芯片K确认共享密钥，不比较或替换K1/K2…')
-        exchange = TextExchange(key_a, key_b, binding_digest, binding_digest,
-                                simulate=self.config.simulate,
-                                session_signing_verified=True)
+        pair.configure(kem, reset=True)
+        exchange = TextExchange(key_a, key_b, *transcripts, simulate=self.config.simulate,
+                                session_signing_verified=True, symmetric_algorithm=symmetric_algorithm,
+                                application_secrets=application_secrets)
         if not exchange.ready:
             exchange.close()
             raise TextSecurityError('key_confirmation_failed', '双向共享密钥确认失败')
-        public_key = normal_order(session_pk_raw)
         public_data = {
             'handshake_id_hex': handshake_id.hex().upper(),
             'challenge_hex': challenge.hex().upper(),
             'kem_algorithm': kem.key, 'kem_pk_hex': pk.hex().upper(),
             'kem_ct_hex': ct.hex().upper(), 'signature_algorithm': signature.key,
+            'symmetric_algorithm': symmetric_algorithm,
             'session_signing_public_key_hex': public_key.hex().upper(),
             'session_signing_public_key_fingerprint': hashlib.sha256(public_key).hexdigest(),
             'kem_private_key_bytes': len(kem_sk_raw),
@@ -342,29 +351,42 @@ class CommunicationSession:
                  'session_signing_verified': True,
                  'signing_scope': 'current_session_only',
                  'stored_signing_credentials': False,
-                 'proofs': proofs, 'public_data': public_data,
-                 'key_confirmation': exchange.export_data()['confirmations'],
+                 'proofs': [proof], 'public_data': public_data,
+                 'handshake_messages': messages, 'handshake_key_fingerprints': fingerprints,
+                 'key_confirmation': {'A': {'ok': True, 'verified_peer_finished': 'B'},
+                                      'B': {'ok': True, 'verified_peer_finished': 'A'}},
                  'direct_k_comparison': False,
                  'mode': 'simulation' if self.config.simulate else 'hardware'}
         return epoch, exchange
 
     @staticmethod
-    def _sign_on_one_verify_on_two(pair, private_raw, public_raw, context, phase,
-                                   error_message, proofs):
-        message = _proof_message(phase, context)
-        pair.write_private(pair.clients[0], private_raw)
-        signature_raw = pair.clients[0].sign(message)
-        pair.clients[1].write_public_key(public_raw)
-        ok, response = pair.clients[1].verify(signature_raw, message)
-        proof = {'phase': phase, 'signer': 'A', 'verifier': 'B',
+    def _handshake_record(message, sender, ciphertext):
+        return {'message': message, 'sender': sender, 'receiver': 'B' if sender == 'A' else 'A',
+                'ciphertext_hex': ciphertext.hex().upper(), 'authenticated': True}
+
+    def _authenticate_handshake(self, pair, a, b):
+        signer, verifier = pair.clients
+        signer.generate_keypair()
+        public_packet = a.seal(HandshakeMessage.SIGNING_PUBLIC_KEY, signer.read_public_key())
+        public_raw = b.open(HandshakeMessage.SIGNING_PUBLIC_KEY, public_packet)
+        message = _proof_message(a.transcript_hash)
+        expected_message = _proof_message(b.transcript_hash)
+        pair.write_private(signer, pair.read_private(signer))
+        signature_packet = a.seal(HandshakeMessage.CERTIFICATE_VERIFY, signer.sign(message))
+        signature_raw = b.open(HandshakeMessage.CERTIFICATE_VERIFY, signature_packet)
+        verifier.write_public_key(public_raw)
+        ok, response = verifier.verify(signature_raw, expected_message)
+        if not ok:
+            raise AuthenticationRejected(f'芯片2拒绝会话签名（返回码{response.hex().upper()}）')
+        proof = {'phase': 'certificate_verify', 'signer': 'A', 'verifier': 'B',
                  'signer_chip': 1, 'verifier_chip': 2,
                  'message_hex': message.hex().upper(),
                  'signature_hex': normal_order(signature_raw).hex().upper(),
-                 'response_hex': response.hex().upper(), 'verified': bool(ok)}
-        proofs.append(proof)
-        if not ok:
-            raise AuthenticationRejected(phase, f'{error_message}（返回码{response.hex().upper()}）')
-        return proof
+                 'response_hex': response.hex().upper(), 'verified': True}
+        return normal_order(public_raw), proof, [
+            self._handshake_record('SigningPublicKey', 'A', public_packet),
+            self._handshake_record('CertificateVerify', 'A', signature_packet),
+        ]
 
     def rekey(self):
         if not self._operation_lock.acquire(blocking=False):
@@ -379,9 +401,9 @@ class CommunicationSession:
                     old.close()
                     self._old_sessions.append(self._session_data(old, session_signing_verified=True))
                     self.exchange = None
-            self._status('rekey', '重新建立共享密钥：重新生成签名密钥、验签和芯片KEM…')
+            self._status('rekey', '发起重新握手 · 建立新一轮 KEM 共享秘密')
             try:
-                epoch, exchange = self._run_handshake(pair)
+                epoch, exchange = self._run_handshake(pair, reset_first=True)
                 self._check_stop()
                 with self._state_lock:
                     if self._closed or self._stop_event.is_set():
@@ -389,7 +411,7 @@ class CommunicationSession:
                         raise RuntimeError('重建密钥已取消')
                     self.exchange = exchange
                     self.epochs.append(epoch)
-                self._status('ready', '新的共享密钥已确认；旧共享密钥已关闭')
+                self._status('ready', f'重新握手完成 · {self.config.symmetric_algorithm} 新流量密钥已启用')
                 return self
             except Exception as exc:
                 self._fail_from(exc)
@@ -453,7 +475,7 @@ class CommunicationSession:
             if self.exchange is not None:
                 verified = bool(self.epochs and self.epochs[-1].get('session_signing_verified'))
                 sessions.append(self._session_data(self.exchange, session_signing_verified=verified))
-            return {'version': 'v3.2', 'mode': 'simulation' if self.config.simulate else 'hardware',
+            return {'version': 'v4.0', 'mode': 'simulation' if self.config.simulate else 'hardware',
                     'ready': self.ready, 'closed': self._closed,
                     'epochs': copy.deepcopy(self.epochs), 'text_sessions': sessions,
                     'terminal_error': copy.deepcopy(self.terminal_error),
@@ -476,8 +498,7 @@ class CommunicationSession:
 
     def _fail_from(self, exc):
         if isinstance(exc, AuthenticationRejected):
-            code = ('key_binding_failed' if exc.phase == 'key_binding'
-                    else 'session_signature_failed')
+            code = 'session_signature_failed'
         elif isinstance(exc, TextSecurityError):
             code = getattr(exc, 'code', 'key_confirmation_failed')
         elif isinstance(exc, (ProtocolError, TimeoutError, OSError)):

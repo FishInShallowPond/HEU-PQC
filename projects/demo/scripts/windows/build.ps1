@@ -4,6 +4,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 $projectRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+$iconPath=Join-Path $projectRoot 'src\lc01_demo\assets\lc01.ico'
 Push-Location $projectRoot
 try {
     $pythonPrefix=& $PythonExecutable -c 'import sys; print(sys.prefix)'
@@ -12,7 +13,9 @@ try {
     $buildArguments=@('--clean','--noconfirm','--onefile','--windowed','--noupx',
         '--exclude-module','numpy','--paths','src',
         '--additional-hooks-dir','packaging/pyinstaller/hooks',
-        '--name','LC01_DualChip_Demo_v3.3','--distpath',$OutputDirectory,
+        '--icon',$iconPath,
+        '--add-data',($iconPath+';lc01_demo/assets'),
+        '--name','LC01_DualChip_Demo_v4.0','--distpath',$OutputDirectory,
         '--workpath','build/pyinstaller','--specpath','build')
     # Conda cryptography uses dynamic OpenSSL. Do not pick same-named DLLs
     # from unrelated applications on PATH (for example Poppler or Git).

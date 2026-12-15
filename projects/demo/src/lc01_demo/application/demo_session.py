@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import MappingProxyType
 
+from lc01_demo.device.ch9102 import ResetTiming
 from lc01_demo.device.profiles import PROFILES
 from lc01_demo.device.protocol import ChipClient, SerialTransport, normal_order, prepare_message
 
@@ -36,6 +37,7 @@ class DemoConfig:
     simulate: bool = False
     message: bytes = b'HEU dual chip demo'
     pause_before_transfer: bool = False
+    reset_timing: ResetTiming = ResetTiming()
 
 
 class DemoSession:
@@ -55,6 +57,8 @@ class DemoSession:
             raise ValueError('串口和命令超时必须是大于0的有限数值')
         if not math.isfinite(config.command_interval) or config.command_interval < 0:
             raise ValueError('命令间隔必须是非负有限数值')
+        if not isinstance(config.reset_timing, ResetTiming):
+            raise ValueError('复位时间须使用 ResetTiming')
         if self.profile.family == 'signature':
             prepare_message(config.message)
         self.emit = emit or (lambda event: None)
@@ -186,7 +190,9 @@ class DemoSession:
                 transport.connect()
                 client = ChipClient(transport, self.profile, chip, self._trace)
                 self.clients.append(client)
-                client.initialize()
+                if hasattr(transport, 'reset_lc01'):
+                    self._log(f'芯片{chip} / {port}：GPIO4 复位，等待重新初始化')
+                client.initialize(reset_timing=self.config.reset_timing)
                 self._log(f'芯片{chip}已连接并配置：{self.profile.name}')
         except Exception:
             self._disconnect()

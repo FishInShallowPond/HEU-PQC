@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 import lc01_demo.crypto.records as tc
@@ -52,6 +52,31 @@ class TextCryptoTests(unittest.TestCase):
         self.assertEqual(a.confirmation(), expected)
         with self.assertRaises(tc.TextSecurityError): a.encrypt(b'before confirmation')
         with self.assertRaises(tc.TextSecurityError): a.verify_confirmation(a.confirmation())
+
+    def test_additional_record_ciphers_decrypt_with_independently_derived_keys(self):
+        for algorithm, factory, size in (('AES-128-GCM', AESGCM, 16),
+                                         ('ChaCha20-Poly1305', ChaCha20Poly1305, 32)):
+            with self.subTest(algorithm=algorithm):
+                a, b = self.endpoints(symmetric_algorithm=algorithm)
+                packet = a.encrypt(b'payload')
+                context = b'LC01-TEXT-v1\x00' + b's' * 16 + b'h' * 32 + b'\x00aead/' + algorithm.encode()
+                key = HKDF(hashes.SHA256(), size, b'z' * 32,
+                           context + b'\x00A>B/aead').derive(bytes(range(32)))
+                prefix = HKDF(hashes.SHA256(), 4, b'z' * 32,
+                              context + b'\x00A>B/nonce').derive(bytes(range(32)))
+                clear = factory(key).decrypt(prefix + bytes(8), packet[tc.HEADER.size:], packet[:tc.HEADER.size])
+                self.assertEqual(clear, b'payload')
+                self.assertEqual(b.decrypt(packet), clear)
+                self.assertEqual(a.decrypt(b.encrypt(b'reply')), b'reply')
+
+    def test_algorithm_disagreement_rejects_key_confirmation(self):
+        args = (b'k' * 32, b's' * 16, b'z' * 32, b'h' * 32)
+        a = tc.SecureEndpoint('A', *args, symmetric_algorithm='AES-256-GCM')
+        b = tc.SecureEndpoint('B', *args, symmetric_algorithm='ChaCha20-Poly1305')
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        with self.assertRaises(tc.TextSecurityError):
+            a.verify_confirmation(b.confirmation())
 
     def test_wrong_secret_or_transcript_does_not_enable_exchange(self):
         for secret, transcript in ((b'x' * 32, b'h' * 32), (b'k' * 32, b'x' * 32)):

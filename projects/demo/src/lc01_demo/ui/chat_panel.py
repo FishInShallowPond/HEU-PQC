@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import threading
 import tkinter as tk
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, ttk
@@ -15,10 +16,11 @@ from PIL import Image, ImageTk, UnidentifiedImageError
 
 from lc01_demo.application.chat_session import CommunicationConfig, CommunicationSession
 from lc01_demo.media.images import read_clipboard_image, read_image_file, thumbnail, validate_image
+from lc01_demo.device.port_discovery import PortSelection
 from lc01_demo.device.profiles import PROFILES
 from lc01_demo.crypto.records import (
-    MAX_TEXT_BYTES, RECORD_FILE_BEGIN, RECORD_FILE_CHUNK, RECORD_FILE_END,
-    TextSecurityError,
+    DEFAULT_RECORD_CIPHER, HEADER, MAX_TEXT_BYTES, RECORD_CIPHERS, RECORD_FILE_BEGIN, RECORD_FILE_CHUNK,
+    RECORD_FILE_END, TAG_BYTES, TextSecurityError,
 )
 from lc01_demo.ui.widgets import TickCheckbutton
 
@@ -61,6 +63,9 @@ class CommunicationPanel(ttk.Frame):
         self._events = queue.Queue()
         self._pending_done = None
         self._poll_id = None
+        self._progress_row = None
+        self._progress_lines = deque()
+        self._progress_after_id = None
         self._job = None
         self.sender = 'A'
         self.attachment = None
@@ -79,11 +84,14 @@ class CommunicationPanel(ttk.Frame):
         self._attachment_dir = Path(tempfile.mkdtemp(prefix='LC01_chat_'))
         self.signature_var = tk.StringVar(value='dilithium2')
         self.kem_var = tk.StringVar(value='kyber512')
+        self.cipher_var = tk.StringVar(value=DEFAULT_RECORD_CIPHER)
         self.simulate_var = app.simulate_var
         self.port1_var = tk.StringVar(value=app.port1_var.get())
         self.port2_var = tk.StringVar(value=app.port2_var.get())
+        self.port_selection = PortSelection()
         self.baudrate_var = tk.StringVar(value=app.baudrate_var.get())
         self.timeout_var = tk.StringVar(value=app.timeout_var.get())
+        self.reset_ms_var = tk.StringVar(value=app.reset_ms_var.get())
         self.status_var = tk.StringVar(value='未连接。请确认两路串口后连接。')
         self.connection_var = tk.StringVar(value='未连接')
         self.manual_receive_var = tk.BooleanVar(value=False)
@@ -227,18 +235,21 @@ class CommunicationPanel(ttk.Frame):
         settings.pack(fill='x', pady=(0, 9))
         fields = ttk.Frame(settings, style='White.TFrame')
         fields.pack(fill='x')
-        fields.columnconfigure(0, weight=1)
         fields.columnconfigure(1, weight=1)
-        self.signature_combo = self._field(fields, '签名算法', self.signature_var, 0, 0, SIG_KEYS)
-        self.kem_combo = self._field(fields, 'KEM算法', self.kem_var, 0, 1, KEM_KEYS)
-        self.port1_combo = self._field(fields, '芯片1串口', self.port1_var, 1, 0, (), normal=True)
-        self.port2_combo = self._field(fields, '芯片2串口', self.port2_var, 1, 1, (), normal=True)
-        self.baudrate_combo = self._field(fields, '波特率', self.baudrate_var, 2, 0, (), normal=True)
-        self.timeout_combo = self._field(fields, '命令超时/秒', self.timeout_var, 2, 1, (), normal=True)
+        self.signature_combo = self._field(fields, '签名算法', 0, variable=self.signature_var, values=SIG_KEYS)
+        self.kem_combo = self._field(fields, '封装算法', 1, variable=self.kem_var, values=KEM_KEYS)
+        self.cipher_combo = self._field(fields, '对称加密算法', 2, variable=self.cipher_var,
+                                        values=tuple(RECORD_CIPHERS), width=21)
+        self.port1_combo = self._field(fields, '芯片1串口', 3, variable=self.port1_var)
+        self.port2_combo = self._field(fields, '芯片2串口', 4, variable=self.port2_var)
+        self.app.bind_port_choices(self)
+        self.baudrate_combo = self._field(fields, '波特率', 5, variable=self.baudrate_var)
+        self.timeout_combo = self._field(fields, '命令超时（秒）', 6, variable=self.timeout_var)
+        self.reset_ms_combo = self._field(fields, '复位持续时间（ms）', 7, variable=self.reset_ms_var)
         self.simulate_check = TickCheckbutton(
             fields, text='流程模拟', variable=self.simulate_var,
             background='white')
-        self.simulate_check.grid(row=3, column=0, columnspan=2, sticky='w', pady=(4, 2))
+        self.simulate_check.grid(row=8, column=1, sticky='w', pady=(2, 1))
         actions = ttk.Frame(settings, style='White.TFrame')
         actions.pack(fill='x', pady=(5, 0))
         actions.columnconfigure(0, weight=1)
@@ -258,10 +269,15 @@ class CommunicationPanel(ttk.Frame):
         keys = self._card(self.side_notebook, '当前会话密钥')
         self.key_tab = keys
         self.side_notebook.add(keys, text='会话密钥')
-        self.key_text = tk.Text(keys, height=10, width=34, wrap='char', relief='flat', bd=0,
+        key_body = ttk.Frame(keys, style='White.TFrame')
+        key_body.pack(fill='both', expand=True)
+        self.key_text = tk.Text(key_body, height=10, width=34, wrap='char', relief='flat', bd=0,
                                 background='#F7FAFB', foreground='#182D3D',
                                 font=('Consolas', 9), padx=2, pady=2, state='disabled')
-        self.key_text.pack(fill='both', expand=True)
+        self.key_text.pack(side='left', fill='both', expand=True)
+        key_scroll = ttk.Scrollbar(key_body, orient='vertical', command=self.key_text.yview)
+        key_scroll.pack(side='right', fill='y')
+        self.key_text.configure(yscrollcommand=key_scroll.set)
         keytools = ttk.Frame(keys, style='White.TFrame')
         keytools.pack(fill='x', pady=(5, 0))
         self.key_reveal_check = TickCheckbutton(
@@ -271,10 +287,20 @@ class CommunicationPanel(ttk.Frame):
         copy_keys = ttk.Button(keytools, text='导出密钥', command=self.copy_keys)
         copy_keys.pack(side='right')
         self.buttons['copy_keys'] = copy_keys
-        tk.Label(keys, text='指纹=SHA-256(密钥字节)，用于比较，不是密钥本身。\n仅本机界面显示；通信导出不包含密钥。',
+        tk.Label(keys, text='SHA-256 指纹是密钥的摘要，用于核对密钥是否一致。',
                  background='white', foreground='#7A8B97', wraplength=280,
                  justify='left', font=('Microsoft YaHei UI', 8)).pack(
                      fill='x', pady=(5, 0))
+        handshake = self._card(self.side_notebook, '握手过程')
+        self.side_notebook.add(handshake, text='握手')
+        self.handshake_text = tk.Text(handshake, height=10, width=34, wrap='char', relief='flat', bd=0,
+                                      background='#F7FAFB', foreground='#182D3D',
+                                      font=('Consolas', 9), padx=4, pady=4)
+        self.handshake_text.pack(side='left', fill='both', expand=True)
+        handshake_scroll = ttk.Scrollbar(handshake, orient='vertical', command=self.handshake_text.yview)
+        handshake_scroll.pack(side='right', fill='y')
+        self.handshake_text.configure(yscrollcommand=handshake_scroll.set)
+        self._render_handshake()
         packet = self._card(self.side_notebook, '密文 / 报文明细')
         self.packet_tab = packet
         self.side_notebook.add(packet, text='密文/报文')
@@ -305,7 +331,7 @@ class CommunicationPanel(ttk.Frame):
         self.buttons['copy_packet'] = ttk.Button(
             packet_actions, text='复制报文', command=self.copy_packet)
         self.buttons['copy_packet'].pack(side='right')
-        tk.Label(packet, text='点击聊天消息下方“报文”查看对应记录。',
+        tk.Label(packet, text='点击聊天消息下方“显示报文”查看对应记录。',
                  background='white', foreground='#7A8B97', wraplength=250,
                  justify='left', font=('Microsoft YaHei UI', 8)).pack(
                      fill='x', pady=(5, 0))
@@ -319,13 +345,12 @@ class CommunicationPanel(ttk.Frame):
         return frame
 
     @staticmethod
-    def _field(parent, label, variable, row, column, values=(), normal=False):
-        frame = ttk.Frame(parent, style='White.TFrame', padding=(0, 0, 5 if column == 0 else 0, 4))
-        frame.grid(row=row, column=column, sticky='ew')
-        ttk.Label(frame, text=label, style='Muted.TLabel').pack(anchor='w')
-        widget = ttk.Combobox(frame, textvariable=variable, values=values,
-                              state='normal' if normal else 'readonly', width=13)
-        widget.pack(fill='x')
+    def _field(parent, label, row, *, variable, values=(), width=12):
+        ttk.Label(parent, text=label, style='ConnectionField.TLabel').grid(
+            row=row, column=0, sticky='w', padx=(0, 10), pady=(0, 3))
+        widget = ttk.Combobox(parent, textvariable=variable, values=values,
+                              state='readonly' if values else 'normal', width=width)
+        widget.grid(row=row, column=1, sticky='ew', pady=(0, 3))
         return widget
 
     def _render_sender_buttons(self):
@@ -362,7 +387,8 @@ class CommunicationPanel(ttk.Frame):
     def _apply_sidebar_width(self):
         if not self.sidebar_visible or not self.side_frame.winfo_exists():
             return
-        width = max(280, min(600, int(self.sidebar_width)))
+        settings_width = self.cipher_combo.master.winfo_reqwidth() + 28
+        width = max(settings_width, min(600, int(self.sidebar_width)))
         total = self.side_pane.winfo_width()
         if total > 1:
             self.side_pane.sashpos(0, max(320, total - width))
@@ -370,6 +396,8 @@ class CommunicationPanel(ttk.Frame):
     def _remember_sidebar_width(self, _event=None):
         if self.sidebar_visible and self.side_frame.winfo_width() > 100:
             self.sidebar_width = self.side_frame.winfo_width()
+            if _event is not None:
+                self._apply_sidebar_width()
 
     def set_sidebar_width(self, width):
         self.sidebar_width = max(280, min(600, int(width)))
@@ -409,6 +437,33 @@ class CommunicationPanel(ttk.Frame):
         row.pack(fill='x', padx=12, pady=5, **({'before': self._insert_before} if getattr(self, '_insert_before', None) else {}))
         return row
 
+    def _queue_handshake_line(self, message, *, stage=''):
+        if self._progress_row is None:
+            return
+        self._progress_lines.append((self._progress_row, message, stage))
+        if self._progress_after_id is None:
+            self._print_handshake_line()
+
+    def _print_handshake_line(self):
+        self._progress_after_id = None
+        if not self._progress_lines:
+            return
+        row, message, stage = self._progress_lines.popleft()
+        tk.Label(row, text=message, background=CHAT_BG, borderwidth=0, highlightthickness=0,
+                 foreground='#A52A32' if stage == 'failed' else '#627582',
+                 font=('Microsoft YaHei UI', 9), justify='center',
+                 wraplength=min(560, max(220, self.chat_canvas.winfo_width() - 64))).pack(
+                     anchor='center', pady=2)
+        self._progress_after_id = self.after(110, self._print_handshake_line)
+        self._scroll_to_end()
+
+    def _clear_handshake_progress(self):
+        if self._progress_after_id is not None:
+            self.after_cancel(self._progress_after_id)
+            self._progress_after_id = None
+        self._progress_lines.clear()
+        self._progress_row = None
+
     def _append_text_record(self, record):
         if record.get('pending'):
             self._append_pending(record)
@@ -425,12 +480,7 @@ class CommunicationPanel(ttk.Frame):
         tk.Label(bubble, text=record.get('received_text', ''), background=color,
                  foreground='#182D3D', font=('Microsoft YaHei UI', 10),
                  justify='left', wraplength=560).pack(anchor='w', pady=(3, 0))
-        packet_button = tk.Button(
-            bubble, text='报文', relief='flat', bd=0, background=color,
-            foreground='#135C75', font=('Microsoft YaHei UI', 8),
-            command=lambda r=copy_record(record): self._show_packet(r))
-        packet_button.pack(anchor='e')
-        self._verification_actions(bubble, record)
+        self._packet_actions(bubble, record)
         self.chat_records.append(copy_record(record))
         self._scroll_to_end()
 
@@ -461,13 +511,12 @@ class CommunicationPanel(ttk.Frame):
         actions = tk.Frame(bubble, background=color)
         actions.pack(anchor='w', pady=(4, 0))
         for text, callback in (('查看', lambda p=Path(path): self.view_image(p)),
-                               ('下载', lambda p=Path(path), n=meta['filename']: self.download_image(p, n)),
-                               ('报文', lambda r=copy_record(record): self._show_packet(r))):
+                               ('下载', lambda p=Path(path), n=meta['filename']: self.download_image(p, n))):
             button = tk.Button(actions, text=text, relief='flat', bd=0, background=color,
                                foreground='#135C75', font=('Microsoft YaHei UI', 9),
                                command=callback)
             button.pack(side='left', padx=(0, 12))
-        self._verification_actions(bubble, record)
+        self._packet_actions(bubble, record)
         public = copy_record(record)
         public['image_path'] = str(path)
         public['image'] = dict(meta)
@@ -477,7 +526,15 @@ class CommunicationPanel(ttk.Frame):
 
     def _show_packet(self, record):
         self._packet_record = copy_record(record)
-        if record.get('kind') == 'text':
+        if record.get('pending'):
+            self.packet_choice_map = {
+                f'加密记录 {index}': packet
+                for index, packet in enumerate(record['verification']['packets'], 1)
+            }
+            choices = tuple(self.packet_choice_map)
+            self.packet_selector.configure(values=choices, state='readonly' if len(choices) > 1 else 'disabled')
+            self.packet_choice_var.set(choices[0])
+        elif record.get('kind') == 'text':
             self.packet_choice_map = {}
             self.packet_selector.configure(values=('完整记录',), state='disabled')
             self.packet_choice_var.set('完整记录')
@@ -514,7 +571,15 @@ class CommunicationPanel(ttk.Frame):
                      f'类型: {record.get("kind", "-")}',
                      f'{record.get("sender", "-")} → {record.get("receiver", "-")}',
                      f'状态: {record.get("message", "-")}']
-            if record.get('kind') == 'text':
+            if record.get('pending'):
+                packet = self.packet_choice_map[self.packet_choice_var.get()]
+                payload = packet['packet_hex']
+                lines += ['', 'Nonce: ' + packet['nonce_hex'],
+                          'AAD/报文头: ' + payload[:2 * HEADER.size],
+                          '密文: ' + payload[2 * HEADER.size:-2 * TAG_BYTES],
+                          '认证标签: ' + payload[-2 * TAG_BYTES:],
+                          '实际交付: ' + payload]
+            elif record.get('kind') == 'text':
                 lines += ['', 'Nonce: ' + record.get('nonce_hex', '-'),
                           'AAD/报文头: ' + record.get('header_hex', '-'),
                           '密文: ' + (record.get('ciphertext_hex') or '（空明文）'),
@@ -567,6 +632,7 @@ class CommunicationPanel(ttk.Frame):
     def clear_chat(self):
         if self.session is not None and self.session.exchange is not None:
             self.session.exchange.discard_pending([r['pending_id'] for r in self.chat_records if r.get('pending')])
+        self._clear_handshake_progress()
         for widget in self.chat_inner.winfo_children():
             widget.destroy()
         self.empty_chat = tk.Label(
@@ -691,28 +757,11 @@ class CommunicationPanel(ttk.Frame):
         return CommunicationConfig(
             self.signature_var.get(), self.kem_var.get(),
             self.port1_var.get().strip(), self.port2_var.get().strip(),
-            baud, 0.2, command_timeout, 0.08, bool(self.simulate_var.get())).validate()
+            baud, 0.2, command_timeout, 0.08, bool(self.simulate_var.get()),
+            reset_timing=self.app.reset_timing(self), symmetric_algorithm=self.cipher_var.get()).validate()
 
     def refresh_ports(self):
-        if self.busy or self.closing or self.shutdown_complete or self.app.busy or self.session is not None:
-            return []
-        try:
-            from serial.tools import list_ports
-            ports = sorted({port.device for port in list_ports.comports()})
-        except Exception as exc:
-            self.status_var.set(f'串口枚举失败：{exc}')
-            return []
-        for combo in (self.port1_combo, self.port2_combo):
-            combo.configure(values=ports)
-        if ports:
-            if self.port1_var.get().strip() not in ports:
-                self.port1_var.set(ports[0])
-            if self.port2_var.get().strip() not in ports:
-                self.port2_var.set(ports[1] if len(ports) > 1 else ports[0])
-            self.status_var.set('可用串口：' + '、'.join(ports))
-        else:
-            self.status_var.set('未发现串口；仍可手动填写COM端口')
-        return ports
+        return self.app.scan_ports(self, announce=True)
 
     def _start_work(self, kind, work):
         if (self.busy or self.closing or self.shutdown_complete or self.app.busy
@@ -721,6 +770,8 @@ class CommunicationPanel(ttk.Frame):
         self.busy = True
         self._job = kind
         self._pending_done = None
+        if kind in ('connect', 'rekey'):
+            self._progress_row = self._new_row()
         self.app._update_controls()
         self.refresh_controls()
         def worker():
@@ -803,6 +854,40 @@ class CommunicationPanel(ttk.Frame):
         self.select_sender(role)
         self.send_current()
 
+    def _render_handshake(self, epoch=None, error=None):
+        if epoch is None:
+            text = error or '连接后显示 KEM、加密握手与流量密钥派生过程。'
+        else:
+            public = epoch['public_data']
+            messages = epoch['handshake_messages']
+            lines = [
+                f'1. KEM 建立共享秘密 · {public["kem_algorithm"]}',
+                'A 发封装公钥，B 发 KEM 密文，两端各自得到 K。',
+                '',
+                f'2. 握手消息使用 {public["symmetric_algorithm"]} 加密',
+            ]
+            for item in messages:
+                ciphertext = item['ciphertext_hex']
+                lines.extend((
+                    f'{item["sender"]}→{item["receiver"]}  {item["message"]} · {len(ciphertext) // 2} B',
+                    f'密文 {ciphertext[:32]}…',
+                ))
+            lines.extend((
+                'B 已验 A 的会话签名，双方 Finished 均通过。',
+                '',
+                '3. 派生应用流量密钥',
+                '文本和图片使用 A→B、B→A 各自的流量密钥，详见会话密钥页。',
+                '',
+                '握手密钥 SHA-256 指纹',
+                'A→B ' + epoch['handshake_key_fingerprints']['a_to_b'],
+                'B→A ' + epoch['handshake_key_fingerprints']['b_to_a'],
+            ))
+            text = '\n'.join(lines)
+        self.handshake_text.configure(state='normal')
+        self.handshake_text.delete('1.0', 'end')
+        self.handshake_text.insert('1.0', text)
+        self.handshake_text.configure(state='disabled')
+
     def refresh_keys(self):
         if self.session is None or not self.session.ready:
             self.key_data = None
@@ -818,17 +903,22 @@ class CommunicationPanel(ttk.Frame):
             value = '当前没有已确认的会话密钥'
         else:
             reveal = bool(self.key_reveal_var.get())
+            algorithm = self.key_data['symmetric_algorithm']
             def shown(name, fingerprint):
                 full = self.key_data[name]
-                return f'{full}\n指纹 {fingerprint}' if reveal else f'{_masked(full)}\n指纹 {fingerprint}'
+                key = full if reveal else _masked(full)
+                return f'{key}\nSHA-256 指纹 {fingerprint}'
             value = '\n'.join((
-                f'双向确认: {"通过" if self.key_data["both_directions_confirmed"] else "失败"}',
-                f'会话ID: {self.key_data["session_id_hex"]}',
+                f'双向确认  {"通过" if self.key_data["both_directions_confirmed"] else "失败"}',
+                f'会话 ID  {self.key_data["session_id_hex"]}',
                 '',
-                '共享密钥 K(A端):', shown('k_a_hex', self.key_data['k_a_fingerprint']),
-                '共享密钥 K(B端):', shown('k_b_hex', self.key_data['k_b_fingerprint']),
-                'AES-256-GCM A→B:', shown('a_to_b_aes_hex', self.key_data['a_to_b_aes_fingerprint']),
-                'AES-256-GCM B→A:', shown('b_to_a_aes_hex', self.key_data['b_to_a_aes_fingerprint']),
+                f'派生流量密钥 · {algorithm}',
+                'A→B 流量密钥', shown('a_to_b_key_hex', self.key_data['a_to_b_key_fingerprint']),
+                'B→A 流量密钥', shown('b_to_a_key_hex', self.key_data['b_to_a_key_fingerprint']),
+                '',
+                '芯片共享秘密（KEM）',
+                'A 端 K', shown('k_a_hex', self.key_data['k_a_fingerprint']),
+                'B 端 K', shown('k_b_hex', self.key_data['k_b_fingerprint']),
                 '', '完整密钥仅本地显示，不写入通信导出。'))
         self.key_text.configure(state='normal')
         self.key_text.delete('1.0', 'end')
@@ -840,6 +930,7 @@ class CommunicationPanel(ttk.Frame):
             self.status_var.set('当前没有可复制的会话密钥')
             return
         value = json.dumps({'format': 'lc01-demo-keys-v1',
+                            'symmetric_algorithm': self.key_data['symmetric_algorithm'],
                             **{k: v for k, v in self.key_data.items()
                                if k.endswith('_hex')}}, ensure_ascii=False, indent=2)
         self.clipboard_clear()
@@ -850,19 +941,31 @@ class CommunicationPanel(ttk.Frame):
         from lc01_demo.ui.verification_window import VerificationWindow
         VerificationWindow(self)
 
-    def _verification_actions(self, parent, record):
+    def _packet_actions(self, parent, record):
         from lc01_demo.crypto.verification import bundle_from_record
-        def export(save=False):
+        record = copy_record(record)
+
+        def share(save=False):
             data = json.dumps(bundle_from_record(record), ensure_ascii=False, indent=2)
             if save:
-                path = filedialog.asksaveasfilename(parent=self, defaultextension='.json', initialfile='verification.json')
-                if path: Path(path).write_text(data, encoding='utf8')
+                path = filedialog.asksaveasfilename(parent=self, defaultextension='.json', initialfile='packet.json')
+                if path:
+                    Path(path).write_text(data, encoding='utf8')
+                    self.status_var.set(f'认证加密报文已导出 · {Path(path).name}')
             else:
-                self.clipboard_clear(); self.clipboard_append(data)
-                self.status_var.set('验证数据已复制（不含密钥）')
-        actions = ttk.Frame(parent); actions.pack(anchor='w', pady=3)
-        ttk.Button(actions, text='复制验证数据', command=export).pack(side='left')
-        ttk.Button(actions, text='导出验证文件', command=lambda: export(True)).pack(side='left')
+                self.clipboard_clear()
+                self.clipboard_append(data)
+                self.status_var.set('认证加密报文已复制，可导入验证工具')
+
+        color = parent.cget('background')
+        actions = tk.Frame(parent, background=color)
+        actions.pack(anchor='e', pady=(4, 0))
+        for text, command in (('显示报文', lambda: self._show_packet(record)),
+                              ('复制报文', share), ('导出报文', lambda: share(True))):
+            tk.Button(actions, text=text, command=command, relief='flat', bd=0,
+                      background=color, foreground='#135C75', activebackground=color,
+                      activeforeground='#0C485D', cursor='hand2', padx=5, pady=1,
+                      font=('Microsoft YaHei UI', 8)).pack(side='left', padx=(4, 0))
 
     def _append_pending(self, record):
         row = self._new_row()
@@ -870,7 +973,7 @@ class CommunicationPanel(ttk.Frame):
         evidence = record['verification']
         first = evidence['packets'][0]['packet_hex']
         ttk.Label(row, text=f'{len(evidence["packets"])} 条加密记录 · '+first[:96]+'…', wraplength=560).pack(anchor='w')
-        self._verification_actions(row, record)
+        self._packet_actions(row, record)
         exchange = self.session.exchange
         def decrypt():
             if self.busy: return
@@ -963,7 +1066,10 @@ class CommunicationPanel(ttk.Frame):
         if event.get('type') == 'log':
             self.app._log(event['message'])
         elif event.get('type') == 'status':
-            self.status_var.set(event.get('message', ''))
+            message = event.get('message', '')
+            self.status_var.set(message)
+            if self._job in ('connect', 'rekey'):
+                self._queue_handshake_line(message, stage=event.get('stage', ''))
 
     def _finish(self, outcome):
         self.busy = False
@@ -975,14 +1081,17 @@ class CommunicationPanel(ttk.Frame):
         if kind in ('connect', 'rekey'):
             if error:
                 self.status_var.set(f'会话建立失败：{error}')
+                self._queue_handshake_line(f'握手终止 · {error}', stage='failed')
+                self._render_handshake(error=f'握手失败 · {error}')
                 self.key_data = None
                 self.connection_var.set('未连接')
                 self.connection_badge.configure(background='#FBEAEC', foreground='#A52A32')
             else:
                 self.refresh_keys()
+                self._render_handshake(self.session.epochs[-1])
                 self.connection_var.set('已连接')
                 self.connection_badge.configure(background='#E6F3EB', foreground='#176443')
-                self.status_var.set('安全会话已建立 · 芯片1签名已由芯片2验签 · 密钥确认通过')
+                self.status_var.set('会话已建立 · 签名与双向 Finished 验证通过 · 已派生流量密钥')
         elif kind == 'manual_decrypt':
             if error:
                 self.status_var.set('认证解密失败，未交付内容：'+str(error))
@@ -1067,10 +1176,11 @@ class CommunicationPanel(ttk.Frame):
         self.message_input.configure(state='normal' if ready else 'disabled')
         self.key_reveal_check.configure(state='normal' if self.key_data is not None and usable else 'disabled')
         self.buttons['copy_keys'].configure(state='normal' if self.key_data is not None and usable else 'disabled')
-        for widget in (self.signature_combo, self.kem_combo, self.port1_combo, self.port2_combo,
-                       self.baudrate_combo, self.timeout_combo):
+        algorithms = (self.signature_combo, self.kem_combo, self.cipher_combo)
+        for widget in (*algorithms, self.port1_combo, self.port2_combo,
+                       self.baudrate_combo, self.timeout_combo, self.reset_ms_combo):
             widget.configure(state='disabled' if not usable or active else
-                             ('readonly' if widget in (self.signature_combo, self.kem_combo) else 'normal'))
+                             ('readonly' if widget in algorithms else 'normal'))
         self.simulate_check.configure(state='normal' if usable and not active else 'disabled')
 
     def close(self):
@@ -1093,6 +1203,7 @@ class CommunicationPanel(ttk.Frame):
         self.key_data = None
         self.busy = False
         self.worker = None
+        self._clear_handshake_progress()
         for window in list(self._view_windows):
             try:
                 window.destroy()

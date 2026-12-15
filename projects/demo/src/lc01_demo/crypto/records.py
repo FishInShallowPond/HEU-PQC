@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 HEADER = struct.Struct('!4sBBB16sQI')
@@ -24,6 +24,14 @@ MAX_FILE_BYTES = 16 * 1024 * 1024
 FILE_CHUNK_BYTES = 60 * 1024
 MAX_RECORDS = 1 << 20
 MAX_SESSION_BYTES = 64 * 1024 * 1024
+DEFAULT_RECORD_CIPHER = 'AES-256-GCM'
+RECORD_CIPHERS = {
+    'AES-128-GCM': (AESGCM, 16),
+    DEFAULT_RECORD_CIPHER: (AESGCM, 32),
+    'ChaCha20-Poly1305': (ChaCha20Poly1305, 32),
+}
+TAG_BYTES = 16
+VERIFICATION_FORMAT = 'lc01-demo-verification-v1'
 RECORD_TEXT = 1
 RECORD_FILE_BEGIN = 2
 RECORD_FILE_CHUNK = 3
@@ -40,6 +48,12 @@ class TextSecurityError(RuntimeError):
     def __init__(self, code, message):
         super().__init__(message)
         self.code = code
+
+
+def record_cipher(algorithm):
+    if not isinstance(algorithm, str) or algorithm not in RECORD_CIPHERS:
+        raise ValueError('不支持的对称加密算法')
+    return RECORD_CIPHERS[algorithm]
 
 
 def transcript_hash(algorithm: str, pk: bytes, ct: bytes) -> bytes:
@@ -74,7 +88,8 @@ def _take_bytes(data, offset, length):
 class SecureEndpoint:
     """Single-caller record state; holds only its own derived key context."""
 
-    def __init__(self, role, secret, session_id, salt, transcript):
+    def __init__(self, role, secret, session_id, salt, transcript, *,
+                 symmetric_algorithm=DEFAULT_RECORD_CIPHER):
         if (role not in _LABELS or not isinstance(secret, bytes) or len(secret) != 32
                 or not isinstance(session_id, bytes) or len(session_id) != 16
                 or not isinstance(salt, bytes) or len(salt) != 32
@@ -83,7 +98,13 @@ class SecureEndpoint:
         self.role = role
         self.session_id = session_id
         self.transcript = transcript
+        self.symmetric_algorithm = symmetric_algorithm
+        cipher, key_bytes = record_cipher(symmetric_algorithm)
         self._context = b'LC01-TEXT-v1\x00' + session_id + transcript
+        purpose = b'aes'
+        if symmetric_algorithm != DEFAULT_RECORD_CIPHER:
+            self._context += b'\x00aead/' + symmetric_algorithm.encode('ascii')
+            purpose = b'aead'
         self._tx_label = _LABELS[role]
         self._rx_label = _LABELS['B' if role == 'A' else 'A']
 
@@ -91,10 +112,10 @@ class SecureEndpoint:
             return HKDF(algorithm=hashes.SHA256(), length=size, salt=salt,
                         info=self._context + b'\x00' + label + b'/' + purpose).derive(secret)
 
-        self._tx_key = derive(self._tx_label, b'aes', 32)
-        self._rx_key = derive(self._rx_label, b'aes', 32)
-        self._tx_cipher = AESGCM(self._tx_key)
-        self._rx_cipher = AESGCM(self._rx_key)
+        self._tx_key = derive(self._tx_label, purpose, key_bytes)
+        self._rx_key = derive(self._rx_label, purpose, key_bytes)
+        self._tx_cipher = cipher(self._tx_key)
+        self._rx_cipher = cipher(self._rx_key)
         self._tx_prefix = derive(self._tx_label, b'nonce', 4)
         self._rx_prefix = derive(self._rx_label, b'nonce', 4)
         self._tx_confirm = derive(self._tx_label, b'confirm', 32)
@@ -135,7 +156,7 @@ class SecureEndpoint:
             raise TextSecurityError('key_limit', '已达到业务密钥使用限额，请重新建立会话')
         sequence = self._tx_sequence
         header = HEADER.pack(b'LC3T', 1, record_type, 0 if self.role == 'A' else 1,
-                             self.session_id, sequence, len(plaintext) + 16)
+                              self.session_id, sequence, len(plaintext) + TAG_BYTES)
         nonce = self._tx_prefix + sequence.to_bytes(8, 'big')
         # Reserve the nonce before encryption; an unexpected library error cannot
         # lead to retrying an already-used nonce under this key.
@@ -150,7 +171,7 @@ class SecureEndpoint:
     def decrypt(self, packet: bytes, expected_type=RECORD_TEXT) -> bytes:
         self._active()
         try:
-            if not isinstance(packet, bytes) or len(packet) < HEADER.size + 16:
+            if not isinstance(packet, bytes) or len(packet) < HEADER.size + TAG_BYTES:
                 raise TextSecurityError('invalid_record', '报文不足完整头和认证标签长度')
             magic, version, kind, direction, sid, sequence, size = HEADER.unpack(packet[:HEADER.size])
             if magic != b'LC3T' or version != 1 or kind not in _RECORD_TYPES:
@@ -161,11 +182,11 @@ class SecureEndpoint:
                 raise TextSecurityError('wrong_session', '报文不属于当前安全会话')
             if direction != (1 if self.role == 'A' else 0):
                 raise TextSecurityError('wrong_direction', '报文方向错误，拒绝反射消息')
-            if size < 16 or size > MAX_TEXT_BYTES + 16 or size != len(packet) - HEADER.size:
+            if not TAG_BYTES <= size <= MAX_TEXT_BYTES + TAG_BYTES or size != len(packet) - HEADER.size:
                 raise TextSecurityError('invalid_record', '密文长度无效，可能截断或存在多余数据')
             if sequence != self._rx_sequence:
                 raise TextSecurityError('sequence_error', f'拒绝重放或乱序：期望序号{self._rx_sequence}，收到{sequence}')
-            if sequence >= MAX_RECORDS or self._rx_bytes + size - 16 > MAX_SESSION_BYTES:
+            if sequence >= MAX_RECORDS or self._rx_bytes + size - TAG_BYTES > MAX_SESSION_BYTES:
                 raise TextSecurityError('key_limit', '已达到接收密钥使用限额，请重新建立会话')
             nonce = self._rx_prefix + sequence.to_bytes(8, 'big')
             plaintext = self._rx_cipher.decrypt(nonce, packet[HEADER.size:], packet[:HEADER.size])
@@ -174,7 +195,8 @@ class SecureEndpoint:
             return plaintext
         except InvalidTag as exc:
             self.close()
-            raise TextSecurityError('authentication_failed', 'AES-GCM认证失败：拒绝交付明文') from exc
+            raise TextSecurityError(
+                'authentication_failed', f'{self.symmetric_algorithm} 认证失败，未交付明文') from exc
         except TextSecurityError:
             self.close()
             raise
@@ -195,12 +217,14 @@ class TextExchange:
     """Local delivery coordinator. Never substitutes one endpoint's K for another."""
 
     def __init__(self, key_a, key_b, transcript_a, transcript_b, simulate=False,
-                 session_signing_verified=False):
+                 session_signing_verified=False, *, symmetric_algorithm=DEFAULT_RECORD_CIPHER,
+                 application_secrets=None):
         self._lock = threading.RLock()
         self.session_id = secrets.token_bytes(16)
         self.salt = secrets.token_bytes(32)
         self.simulate = bool(simulate)
         self.session_signing_verified = bool(session_signing_verified)
+        self.symmetric_algorithm = symmetric_algorithm
         self.history = []
         self._last = None
         self._payloads = {}
@@ -208,8 +232,11 @@ class TextExchange:
         self._terminal_error = None
         self._k_a = bytes(key_a)
         self._k_b = bytes(key_b)
-        self._a = SecureEndpoint('A', key_a, self.session_id, self.salt, transcript_a)
-        self._b = SecureEndpoint('B', key_b, self.session_id, self.salt, transcript_b)
+        secret_a, secret_b = (key_a, key_b) if application_secrets is None else application_secrets
+        self._a = SecureEndpoint('A', secret_a, self.session_id, self.salt, transcript_a,
+                                 symmetric_algorithm=symmetric_algorithm)
+        self._b = SecureEndpoint('B', secret_b, self.session_id, self.salt, transcript_b,
+                                 symmetric_algorithm=symmetric_algorithm)
         self._confirmations = {}
         tokens = {'A': self._a.confirmation(), 'B': self._b.confirmation()}
         for role, endpoint, peer in (('A', self._a, 'B'), ('B', self._b, 'A')):
@@ -339,7 +366,7 @@ class TextExchange:
     def _receive_file(self, sender, filename, mime, total, digest, chunk_count, packets, delivery, fault, receiver):
         source = self._a if sender == 'A' else self._b
         record = {'time': datetime.now(timezone.utc).isoformat(timespec='milliseconds'),
-                  'kind': 'file', 'sender': sender,
+                  'kind': 'file', 'sender': sender, 'symmetric_algorithm': self.symmetric_algorithm,
                   'receiver': 'B' if sender == 'A' else 'A',
                   'file_name': filename, 'mime': mime, 'file_size': total,
                   'sha256': digest.hex(), 'chunk_count': chunk_count,
@@ -378,8 +405,8 @@ class TextExchange:
                     'block_index': chunk_index if record_type == RECORD_FILE_CHUNK else None,
                     'nonce_hex': (source._tx_prefix + sequence.to_bytes(8, 'big')).hex().upper(),
                     'header_hex': actual[:HEADER.size].hex().upper(),
-                    'ciphertext_hex': actual[HEADER.size:-16].hex().upper(),
-                    'tag_hex': actual[-16:].hex().upper(),
+                    'ciphertext_hex': actual[HEADER.size:-TAG_BYTES].hex().upper(),
+                    'tag_hex': actual[-TAG_BYTES:].hex().upper(),
                     'faulted': actual != original}
                 if actual != original:
                     detail['delivered_packet_hex'] = actual.hex().upper()
@@ -481,33 +508,39 @@ class TextExchange:
         with self._lock:
             if self._closed or not self.ready:
                 raise TextSecurityError('key_unavailable', '当前通信会话没有可显示的已确认密钥')
-            return {
+            keys = {
                 'k_a_hex': self._k_a.hex().upper(),
                 'k_b_hex': self._k_b.hex().upper(),
                 'k_a_fingerprint': hashlib.sha256(self._k_a).hexdigest().upper(),
                 'k_b_fingerprint': hashlib.sha256(self._k_b).hexdigest().upper(),
-                'a_to_b_aes_hex': self._a._tx_key.hex().upper(),
-                'b_to_a_aes_hex': self._b._tx_key.hex().upper(),
-                'a_to_b_aes_fingerprint': hashlib.sha256(self._a._tx_key).hexdigest().upper(),
-                'b_to_a_aes_fingerprint': hashlib.sha256(self._b._tx_key).hexdigest().upper(),
+                'a_to_b_key_hex': self._a._tx_key.hex().upper(),
+                'b_to_a_key_hex': self._b._tx_key.hex().upper(),
+                'a_to_b_key_fingerprint': hashlib.sha256(self._a._tx_key).hexdigest().upper(),
+                'b_to_a_key_fingerprint': hashlib.sha256(self._b._tx_key).hexdigest().upper(),
+                'symmetric_algorithm': self.symmetric_algorithm,
                 'session_id_hex': self.session_id.hex().upper(),
                 'both_directions_confirmed': all(item['ok'] for item in self._confirmations.values()),
             }
+            if self.symmetric_algorithm == DEFAULT_RECORD_CIPHER:
+                for direction in ('a_to_b', 'b_to_a'):
+                    for field in ('hex', 'fingerprint'):
+                        keys[f'{direction}_aes_{field}'] = keys[f'{direction}_key_{field}']
+            return keys
 
     def _deliver(self, sender, original, actual, text, fault, replay, receiver_override=None):
         receiver = receiver_override or (self._b if sender == 'A' else self._a)
         source = self._a if sender == 'A' else self._b
         _, _, _, _, _, sequence, _ = HEADER.unpack(original[:HEADER.size])
         record = {'time': datetime.now(timezone.utc).isoformat(timespec='milliseconds'),
-                  'kind': 'text',
+                  'kind': 'text', 'symmetric_algorithm': self.symmetric_algorithm,
                   'sender': sender, 'receiver': 'B' if sender == 'A' else 'A',
                   'sequence': sequence, 'fault': fault, 'replay': replay,
                   'sent_text': text, 'received_text': None, 'ok': False,
                   'error_code': '', 'message': '',
                   'nonce_hex': (source._tx_prefix + sequence.to_bytes(8, 'big')).hex().upper(),
                   'header_hex': original[:HEADER.size].hex().upper(),
-                  'ciphertext_hex': original[HEADER.size:-16].hex().upper(),
-                  'tag_hex': original[-16:].hex().upper(),
+                  'ciphertext_hex': original[HEADER.size:-TAG_BYTES].hex().upper(),
+                  'tag_hex': original[-TAG_BYTES:].hex().upper(),
                   'original_packet_hex': original.hex().upper(),
                   'delivered_packet_hex': actual.hex().upper()}
         if getattr(self, 'manual_receive', False) and receiver_override is None:
@@ -535,18 +568,19 @@ class TextExchange:
     def _defer(self, sender, packets, callback, record):
         receiver = self._b if sender == 'A' else self._a
         snapshot = copy.copy(receiver)
-        bundle = {'format': 'lc01-demo-verification-v1', 'kind': record['kind'], 'packets': []}
+        bundle = {'format': VERIFICATION_FORMAT, 'kind': record['kind'],
+                  'symmetric_algorithm': self.symmetric_algorithm, 'packets': []}
         sequence, total = receiver._rx_sequence, receiver._rx_bytes
         for kind, packet in packets:
-            if len(packet) < HEADER.size + 16:
+            if len(packet) < HEADER.size + TAG_BYTES:
                 raise TextSecurityError('invalid_record', '报文截断')
             magic, version, actual_kind, direction, sid, seq, size = HEADER.unpack(packet[:HEADER.size])
             if (magic != b'LC3T' or version != 1 or actual_kind != kind or sid != receiver.session_id
                     or direction != (1 if sender == 'B' else 0) or seq != sequence
-                    or size != len(packet)-HEADER.size or not 16 <= size <= MAX_TEXT_BYTES+16):
+                    or size != len(packet)-HEADER.size or not TAG_BYTES <= size <= MAX_TEXT_BYTES + TAG_BYTES):
                 self.close()
                 raise TextSecurityError('invalid_record', '待解密报文头、方向或序号无效')
-            total += size-16
+            total += size - TAG_BYTES
             sequence += 1
             if sequence > MAX_RECORDS or total > MAX_SESSION_BYTES:
                 self.close()
@@ -595,7 +629,8 @@ class TextExchange:
                 exported['packet_details_available_in_ui'] = bool(item.get('packet_details'))
                 records.append(exported)
             return {'session_id': self.session_id.hex().upper(), 'salt_hex': self.salt.hex().upper(),
-                    'algorithm': 'HKDF-SHA-256 / AES-256-GCM / HMAC-SHA-256',
+                     'algorithm': f'HKDF-SHA-256 / {self.symmetric_algorithm} / HMAC-SHA-256',
+                     'symmetric_algorithm': self.symmetric_algorithm,
                     'transport': 'in_process',
                     'session_signing_verified': self.session_signing_verified,
                     'kem_source': 'protocol_simulation' if self.simulate else 'chip_output',

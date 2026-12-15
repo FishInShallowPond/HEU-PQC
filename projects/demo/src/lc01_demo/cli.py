@@ -192,7 +192,9 @@ def smoke_test(root, app, screenshot_path=None):
         assert session.epochs[0]['session_signing_verified']
         assert session.epochs[0]['stored_signing_credentials'] is False
         assert all(proof['verified'] for proof in session.epochs[0]['proofs'])
-        assert [(proof['signer'], proof['verifier']) for proof in session.epochs[0]['proofs']] == [('A', 'B'), ('A', 'B')]
+        assert [(proof['signer'], proof['verifier']) for proof in session.epochs[0]['proofs']] == [('A', 'B')]
+        assert [item['message'] for item in session.epochs[0]['handshake_messages']] == [
+            'SigningPublicKey', 'CertificateVerify', 'Finished', 'Finished']
         assert not session.epochs[0]['direct_k_comparison']
         assert send_panel('A', 'A→B 中文认证加密')['received_text'] == 'A→B 中文认证加密'
         assert send_panel('B', 'B→A 回复')['received_text'] == 'B→A 回复'
@@ -267,6 +269,8 @@ def main(argv=None):
     from lc01_demo.ui.main_window import DemoApp
 
     root = tk.Tk()
+    if sys.platform == 'win32':
+        root.iconbitmap(default=str(Path(__file__).with_name('assets') / 'lc01.ico'))
     if args.verify:
         from lc01_demo.ui.verification_window import VerificationWindow
         root.withdraw()

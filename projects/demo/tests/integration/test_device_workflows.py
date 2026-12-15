@@ -256,6 +256,10 @@ class SerialTests(QuietTest):
                     def __init__(self, profile):
                         super().__init__(b'', chunk=13)
                         self.peer = SimulatedTransport(profile)
+                    def reset(self, pin, timing):
+                        self.peer.pk = self.peer.sk = b''
+                    def clear_buffers(self):
+                        self.response.clear()
                     def write(self, data):
                         self.writes.append(data)
                         self.response.extend(self.peer.exchange(data))

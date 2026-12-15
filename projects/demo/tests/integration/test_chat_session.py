@@ -5,8 +5,11 @@ import json
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from lc01_demo.application.chat_session import CommunicationConfig, CommunicationSession
+from lc01_demo.crypto.handshake import HandshakeEndpoint, HandshakeMessage
+from lc01_demo.device.ch9102 import ResetTiming
 from lc01_demo.device.profiles import PROFILES
 from lc01_demo.device.protocol import ProtocolError, frame
 from lc01_demo.device.simulation import SimulatedTransport
@@ -37,13 +40,21 @@ class CommunicationTests(unittest.TestCase):
         self.addCleanup(session.close)
         return session
 
-    def test_chip1_signs_and_chip2_verifies_before_kem_without_identity_file(self):
+    def test_kem_precedes_encrypted_signature_and_both_finished_messages(self):
         session = self.session()
         session.connect()
         epoch = session.epochs[0]
         self.assertTrue(session.ready)
         self.assertEqual([(proof['phase'], proof['signer'], proof['verifier']) for proof in epoch['proofs']],
-                         [('session_signing', 'A', 'B'), ('key_binding', 'A', 'B')])
+                         [('certificate_verify', 'A', 'B')])
+        self.assertEqual([(item['message'], item['sender']) for item in epoch['handshake_messages']],
+                         [('SigningPublicKey', 'A'), ('CertificateVerify', 'A'),
+                          ('Finished', 'A'), ('Finished', 'B')])
+        self.assertTrue(all(item['authenticated'] for item in epoch['handshake_messages']))
+        self.assertTrue(all(item['ok'] for item in epoch['key_confirmation'].values()))
+        keys = session.key_material()
+        self.assertNotEqual(epoch['handshake_key_fingerprints']['a_to_b'], keys['a_to_b_key_fingerprint'])
+        self.assertNotEqual(epoch['handshake_key_fingerprints']['b_to_a'], keys['b_to_a_key_fingerprint'])
         self.assertTrue(all(proof['verified'] for proof in epoch['proofs']))
         self.assertTrue(all(len(bytes.fromhex(proof['message_hex'])) == 33 for proof in epoch['proofs']))
         self.assertTrue(epoch['session_signing_verified'])
@@ -52,6 +63,8 @@ class CommunicationTests(unittest.TestCase):
         self.assertFalse(epoch['direct_k_comparison'])
         self.assertEqual(session.send('A', '你好B')['received_text'], '你好B')
         self.assertEqual(session.send('B', '收到A🙂')['received_text'], '收到A🙂')
+        chip1_commands = [command[:2] for command in self.transports[0].commands]
+        self.assertLess(chip1_commands.index(b'\x02\x09'), chip1_commands.index(b'\x02\x0b'))
         commands = [command for transport in self.transports for command in transport.commands]
         self.assertTrue(any(command[:2] == b'\x02\x08' for command in commands))
         self.assertTrue(any(command[:2] == b'\x02\x09' for command in commands))
@@ -88,7 +101,42 @@ class CommunicationTests(unittest.TestCase):
         snapshots = session.snapshot()['text_sessions']
         self.assertEqual([item['records'][0]['received_text'] for item in snapshots], ['旧轮对话', '新轮对话'])
 
-    def test_valid_signature_rejection_blocks_kem_and_conversation(self):
+    def test_reset_after_each_verified_signature_and_before_rekey(self):
+        commands = []
+        timing = ResetTiming(29)
+
+        def factory(chip, config, profile):
+            transport = self.factory(chip, config, profile)
+            original = transport.exchange
+
+            def exchange(command, **kwargs):
+                commands.append((chip, command[:2]))
+                return original(command, **kwargs)
+
+            def reset(received_timing):
+                self.assertEqual(received_timing, timing)
+                transport.pk = transport.sk = b''
+                commands.append((chip, 'reset'))
+
+            transport.exchange = exchange
+            transport.reset_lc01 = reset
+            return transport
+
+        session = self.session(factory, CommunicationConfig(reset_timing=timing))
+        session.connect()
+        self.assertTrue(session.ready)
+        self.assertEqual([chip for chip, cmd in commands if cmd == 'reset'], [1, 2] * 3)
+        verify_positions = [i for i, command in enumerate(commands) if command == (2, b'\x02\x0a')]
+        self.assertEqual(len(verify_positions), 1)
+        for i in verify_positions:
+            self.assertEqual(commands[i + 1:i + 4],
+                             [(1, 'reset'), (1, b'\x01\x06'), (1, b'\x01\x03')])
+        commands.clear()
+        session.rekey()
+        self.assertTrue(session.ready)
+        self.assertEqual(commands[:3], [(1, 'reset'), (1, b'\x01\x06'), (1, b'\x01\x03')])
+
+    def test_signature_rejection_after_kem_blocks_finished_and_conversation(self):
         def rejecting(chip, config, profile):
             transport = self.factory(chip, config, profile)
             original = transport.exchange
@@ -101,7 +149,9 @@ class CommunicationTests(unittest.TestCase):
         with self.assertRaises(RuntimeError): session.connect()
         self.assertFalse(session.ready)
         self.assertFalse(session.epochs[0]['session_signing_verified'])
-        self.assertFalse(any(command[:2] == b'\x02\x08' for transport in self.transports for command in transport.commands))
+        self.assertTrue(any(command[:2] == b'\x02\x08' for transport in self.transports for command in transport.commands))
+        self.assertEqual(session.terminal_error['code'], 'session_signature_failed')
+        self.assertFalse(session.snapshot()['text_sessions'])
         with self.assertRaises(RuntimeError): session.send('A', 'blocked')
 
     def test_unknown_verify_response_is_communication_error(self):
@@ -118,23 +168,14 @@ class CommunicationTests(unittest.TestCase):
         self.assertEqual(session.snapshot()['terminal_error']['code'], 'communication_error')
         self.assertTrue(all(transport.closed for transport in self.transports))
 
-    def test_signed_kem_binding_rejection_never_publishes_text_keys(self):
-        verified = []
-        def failing(chip, config, profile):
-            transport = self.factory(chip, config, profile)
-            original = transport.exchange
-            def exchange(command, **kwargs):
-                answer = original(command, **kwargs)
-                if command[:2] == b'\x02\x0a':
-                    verified.append(command)
-                    if len(verified) == 2: return frame(0x82, 10, b'\x01')
-                return answer
-            transport.exchange = exchange
-            return transport
-        session = self.session(failing)
-        with self.assertRaises(RuntimeError): session.connect()
+    def test_valid_handshake_ciphertext_with_wrong_finished_blocks_application_keys(self):
+        session = self.session()
+        def wrong_finished(endpoint):
+            return endpoint.seal(HandshakeMessage.FINISHED, bytes(32))
+        with patch.object(HandshakeEndpoint, 'seal_finished', wrong_finished):
+            with self.assertRaises(RuntimeError): session.connect()
         self.assertFalse(session.ready)
-        self.assertEqual(session.snapshot()['terminal_error']['code'], 'key_binding_failed')
+        self.assertEqual(session.snapshot()['terminal_error']['code'], 'finished_failed')
         self.assertFalse(session.snapshot()['text_sessions'])
 
     def test_wrong_chip_k_is_not_copied_or_compared(self):
@@ -149,7 +190,7 @@ class CommunicationTests(unittest.TestCase):
         session = self.session(failing)
         with self.assertRaises(RuntimeError): session.connect()
         self.assertFalse(session.ready)
-        self.assertEqual(session.snapshot()['terminal_error']['code'], 'key_confirmation_failed')
+        self.assertEqual(session.snapshot()['terminal_error']['code'], 'handshake_authentication_failed')
 
     def test_rekey_failure_closes_old_keys_without_silent_fallback(self):
         session = self.session(); session.connect()

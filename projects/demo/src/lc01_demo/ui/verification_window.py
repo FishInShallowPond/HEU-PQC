@@ -13,11 +13,7 @@ def _verify(source, path, key):
         source = path.read_text(encoding='utf8')
     bundle = json.loads(source)
     if key.startswith('{'):
-        from lc01_demo.crypto.records import HEADER
-        keys = json.loads(key)
-        packet = bundle['packets'][0]['packet_hex']
-        direction = HEADER.unpack(bytes.fromhex(packet)[:HEADER.size])[3]
-        key = keys['a_to_b_aes_hex' if direction == 0 else 'b_to_a_aes_hex']
+        key = json.loads(key)
     result = verify_bundle(bundle, key)
     image = None
     if result['kind'] == 'file':
@@ -37,7 +33,8 @@ class VerificationWindow(tk.Toplevel):
         self.file_path = None
         self.actions = []
         self.result = None
-        ttk.Label(self, text='方向 AES 密钥（64位 HEX；不是芯片 K 或指纹）').pack(anchor='w', padx=12, pady=8)
+        ttk.Label(self, text='方向密钥（32 或 64 个 HEX 字符）或完整密钥资料 JSON').pack(
+            anchor='w', padx=12, pady=8)
         self.key = ttk.Entry(self)
         self.key.pack(fill='x', padx=12)
         ttk.Label(self, text='验证数据 JSON（文本单条 / 图片完整记录）').pack(anchor='w', padx=12, pady=8)
@@ -61,12 +58,11 @@ class VerificationWindow(tk.Toplevel):
         if not path: return
         try:
             data = json.loads(Path(path).read_text(encoding='utf8'))
-            menu = tk.Menu(self, tearoff=False)
-            for direction, field in [('A→B', 'a_to_b_aes_hex'), ('B→A', 'b_to_aes_hex')]:
-                field = 'b_to_a_aes_hex' if direction == 'B→A' else field
-                value = data[field]
-                menu.add_command(label=direction, command=lambda v=value: (self.key.delete(0, 'end'), self.key.insert(0, v)))
-            menu.tk_popup(self.winfo_rootx()+20, self.winfo_rooty()+60)
+            if not isinstance(data, dict):
+                raise ValueError('密钥资料须为 JSON 对象')
+            self.key.delete(0, 'end')
+            self.key.insert(0, json.dumps(data, ensure_ascii=False))
+            self.clear_result()
         except Exception as exc: messagebox.showerror('导入失败', str(exc), parent=self)
 
     def load(self):

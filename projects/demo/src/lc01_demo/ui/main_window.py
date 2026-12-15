@@ -8,6 +8,8 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, ttk
 
+from lc01_demo.device.ch9102 import ResetTiming
+from lc01_demo.device.port_discovery import PortSelection, connected_ports
 from lc01_demo.device.profiles import PROFILES
 from lc01_demo.ui.widgets import TickCheckbutton
 from lc01_demo.application.demo_session import COMPARISON_PAIRS, DemoConfig, DemoSession, diff_offsets
@@ -72,13 +74,15 @@ class DemoApp:
         self.algorithm_var = tk.StringVar(value=self._profile_labels[self._profile_keys.index(default)])
         self.simulate_var = tk.BooleanVar(value=simulate)
         self.pause_transfer_var = tk.BooleanVar(value=False)
-        self.port1_var = tk.StringVar(value='COM5')
-        self.port2_var = tk.StringVar(value='COM6')
+        self.port1_var = tk.StringVar()
+        self.port2_var = tk.StringVar()
+        self.port_selection = PortSelection()
         self.baudrate_var = tk.StringVar(value='38580')
         self.timeout_var = tk.StringVar(value='20')
+        self.reset_ms_var = tk.StringVar(value=str(ResetTiming().high_ms))
         self.message_mode_var = tk.StringVar(value='UTF-8')
         self.message_info = tk.StringVar()
-        self.status_var = tk.StringVar(value='未连接 · 先确认两路串口与芯片复位状态')
+        self.status_var = tk.StringVar(value='未连接 · 插入两块 CH9102F 板，或手动选择串口')
         self.result_text = tk.StringVar(value='等待执行')
         self.progress_text = tk.StringVar(value='尚未初始化')
         self.step_detail = tk.StringVar(value='连接并初始化后，可单步继续')
@@ -88,9 +92,10 @@ class DemoApp:
         self._update_controls()
         self.root.protocol('WM_DELETE_WINDOW', self.close)
         self._poll_id = self.root.after(25, self._poll)
+        self._port_poll_id = self.root.after(0, self._poll_ports)
 
     def _style(self):
-        self.root.title('LC01 双芯片密码通信演示')
+        self.root.title('LC01 双芯片密码通信演示 v4.0')
         left = max(0, (self.root.winfo_screenwidth() - 1320) // 2)
         top = max(0, (self.root.winfo_screenheight() - 940) // 2)
         self.root.geometry(f'1320x900+{left}+{top}')
@@ -104,6 +109,7 @@ class DemoApp:
         style.configure('White.TFrame', background='white')
         style.configure('TLabel', background=BG, foreground=INK)
         style.configure('Muted.TLabel', foreground=MUTED)
+        style.configure('ConnectionField.TLabel', background='white', foreground=MUTED)
         style.configure('Title.TLabel', font=('Microsoft YaHei UI', 20, 'bold'))
         style.configure('Section.TLabel', font=('Microsoft YaHei UI', 12, 'bold'))
         style.configure('TButton', padding=(7, 3), borderwidth=1)
@@ -156,15 +162,17 @@ class DemoApp:
         settings = ttk.Frame(outer)
         settings.pack(fill='x')
         settings.columnconfigure(0, weight=3)
-        for col in (1, 2, 3, 4):
+        for col in range(1, 6):
             settings.columnconfigure(col, weight=1)
         self.algorithm_combo = self._setting(settings, '算法配置', self.algorithm_var, 0,
                                              values=self._profile_labels, width=32, readonly=True)
         self.algorithm_combo.bind('<<ComboboxSelected>>', lambda _: self._configure_family())
         self.port1_combo = self._setting(settings, '芯片1串口', self.port1_var, 1, values=[], width=12)
         self.port2_combo = self._setting(settings, '芯片2串口', self.port2_var, 2, values=[], width=12)
+        self.bind_port_choices(self)
         self._setting(settings, '波特率', self.baudrate_var, 3, width=11)
         self._setting(settings, '命令超时 / 秒', self.timeout_var, 4, width=10)
+        self._setting(settings, '复位持续时间 / ms', self.reset_ms_var, 5, width=9)
         mode_row = ttk.Frame(outer)
         mode_row.pack(fill='x', pady=(8, 4))
         self.simulate_check = TickCheckbutton(
@@ -489,7 +497,15 @@ class DemoApp:
         message = self.message_bytes() if PROFILES[self.algorithm_key].family == 'signature' else b'HEU dual chip demo'
         return DemoConfig(algorithm=self.algorithm_key, port1=port1, port2=port2, baudrate=baudrate,
                           command_timeout=timeout, simulate=self.simulate_var.get(), message=message,
-                          pause_before_transfer=self.pause_transfer_var.get())
+                          pause_before_transfer=self.pause_transfer_var.get(), reset_timing=self.reset_timing(self))
+
+    @staticmethod
+    def reset_timing(target):
+        try:
+            duration_ms = int(target.reset_ms_var.get())
+        except ValueError as exc:
+            raise ValueError('复位持续时间须填写毫秒整数') from exc
+        return ResetTiming(duration_ms)
 
     def _update_controls(self):
         editor_open = self.transfer_editor is not None
@@ -562,8 +578,52 @@ class DemoApp:
         return self.transfer_editor
 
     def refresh_ports(self):
-        if not self.busy and self.session is None:
-            self._launch('refresh')
+        return self.scan_ports(self, announce=True)
+
+    @staticmethod
+    def bind_port_choices(target):
+        for index, combo in enumerate((target.port1_combo, target.port2_combo)):
+            combo.bind('<<ComboboxSelected>>',
+                       lambda event, slot=index: target.port_selection.manual(slot, event.widget.get()))
+
+    def scan_ports(self, target, *, announce=False):
+        panel = self.communication_panel
+        if (self.busy or self.closing or self.session is not None or panel.busy
+                or (panel.session is not None and not panel.session.closed)):
+            return []
+        try:
+            ports = connected_ports()
+        except (OSError, ImportError) as exc:
+            if announce:
+                target.status_var.set(f'串口枚举失败：{exc} · 可手动填写 COM 端口')
+            return []
+        combos = (target.port1_combo, target.port2_combo)
+        choices = sorted({port.device for port in ports})
+        for combo in combos:
+            if tuple(combo.cget('values')) != tuple(choices):
+                combo.configure(values=choices)
+        if not announce and self.root.focus_get() in combos:
+            return choices
+        variables = (target.port1_var, target.port2_var)
+        before = tuple(var.get() for var in variables)
+        selected = target.port_selection.match(ports, before)
+        for var, old, value in zip(variables, before, selected):
+            if old != value:
+                var.set(value)
+        if announce or selected != before:
+            if all(selected) and len(set(selected)) == 2:
+                target.status_var.set(f'芯片1 {selected[0]} · 芯片2 {selected[1]} · 可手动调整')
+            else:
+                target.status_var.set('请插入两块 CH9102F 板，或手动选择各自的 COM 端口')
+        return choices
+
+    def _poll_ports(self):
+        self._port_poll_id = None
+        if not self.closing and not self.destroyed:
+            if not self.simulate_var.get():
+                target = self.communication_panel if self._current_mode == 'communication' else self
+                self.scan_ports(target)
+            self._port_poll_id = self.root.after(1000, self._poll_ports)
 
     def export(self, directory=None):
         if self.busy or self.session is None or self.closing:
@@ -602,7 +662,7 @@ class DemoApp:
         if kind in ('connect', 'step', 'run'):
             self.pause_message = ''
         self.status_var.set({'connect': '正在连接并初始化两颗芯片…', 'step': '正在执行下一步…',
-                             'run': '正在运行剩余步骤…', 'refresh': '正在枚举串口（不会打开端口）…',
+                             'run': '正在运行剩余步骤…',
                              'disconnect': '正在释放两路串口…', 'export': '正在导出记录…'}[kind])
         self._update_controls()
 
@@ -619,10 +679,7 @@ class DemoApp:
                         working.stop()
 
             try:
-                if kind == 'refresh':
-                    from serial.tools import list_ports
-                    outcome['ports'] = [port.device for port in list_ports.comports()]
-                elif kind == 'disconnect':
+                if kind == 'disconnect':
                     working.close()
                     outcome['session'] = None
                 elif kind == 'export':
@@ -683,6 +740,9 @@ class DemoApp:
         if self._poll_id is not None:
             self.root.after_cancel(self._poll_id)
             self._poll_id = None
+        if self._port_poll_id is not None:
+            self.root.after_cancel(self._port_poll_id)
+            self._port_poll_id = None
         self.root.destroy()
 
     def _maybe_destroy(self):
@@ -777,11 +837,6 @@ class DemoApp:
             # Preserve the completed display, but allow the next session to be created.
             self.result = None
             self.status_var.set('已断开 · 字段保留供复制；可修改配置并重新初始化')
-        elif kind == 'refresh':
-            ports = outcome.get('ports', [])
-            self.port1_combo.configure(values=ports)
-            self.port2_combo.configure(values=ports)
-            self.status_var.set('可用串口：' + ('、'.join(ports) if ports else '未发现；可手动填写 COM 端口'))
         elif kind == 'export':
             self.last_export = Path(outcome['export'])
             self.status_var.set(f'已导出：{self.last_export}')

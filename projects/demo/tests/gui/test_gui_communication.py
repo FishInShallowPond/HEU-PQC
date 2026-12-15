@@ -3,6 +3,7 @@ import contextlib
 import gc
 import hashlib
 import io
+import json
 import time
 import tkinter as tk
 import tempfile
@@ -103,16 +104,82 @@ class GuiCommunicationTests(unittest.TestCase):
         self.assertEqual(str(self.app.communication_page.winfo_manager()), 'grid')
 
     def test_communication_ports_refresh_and_select_independently(self):
-        ports = [SimpleNamespace(device='COM7'), SimpleNamespace(device='COM8')]
+        ports = [
+            SimpleNamespace(device='COM7', vid=0x1A86, pid=0x55D4, serial_number='board-a'),
+            SimpleNamespace(device='COM8', vid=0x1A86, pid=0x55D4, serial_number='board-b'),
+            SimpleNamespace(device='COM30'),
+        ]
         self.app.port1_var.set('COM1')
         self.app.port2_var.set('COM2')
         with patch('serial.tools.list_ports.comports', return_value=ports):
             found = self.panel.refresh_ports()
-        self.assertEqual(found, ['COM7', 'COM8'])
-        self.assertEqual(tuple(self.panel.port1_combo.cget('values')), ('COM7', 'COM8'))
+        self.assertCountEqual(found, ['COM7', 'COM8', 'COM30'])
+        self.assertCountEqual(tuple(self.panel.port1_combo.cget('values')), ('COM7', 'COM8', 'COM30'))
         self.assertEqual((self.panel.port1_var.get(), self.panel.port2_var.get()),
                          ('COM7', 'COM8'))
         self.assertEqual((self.app.port1_var.get(), self.app.port2_var.get()), ('COM1', 'COM2'))
+        self.panel.port1_var.set('COM30')
+        ports[0].device = 'COM11'
+        ports[1].device = 'COM12'
+        with patch('serial.tools.list_ports.comports', return_value=ports):
+            self.panel.refresh_ports()
+        self.assertEqual((self.panel.port1_var.get(), self.panel.port2_var.get()), ('COM30', 'COM12'))
+
+    def test_hardware_mode_auto_fills_ports_without_refresh_click(self):
+        self.app.simulate_var.set(False)
+        ports = [
+            SimpleNamespace(device='COM7', vid=0x1A86, pid=0x55D4, serial_number='board-a'),
+            SimpleNamespace(device='COM8', vid=0x1A86, pid=0x55D4, serial_number='board-b'),
+        ]
+        with patch('serial.tools.list_ports.comports', return_value=ports):
+            self.root.update()
+        self.assertEqual((self.app.port1_var.get(), self.app.port2_var.get()), ('COM7', 'COM8'))
+
+    def test_both_modes_accept_a_single_reset_duration(self):
+        for page in (self.app, self.panel):
+            self.assertEqual(page._config().reset_timing.high_ms, 20)
+            page.reset_ms_var.set('29')
+            self.assertEqual(page._config().reset_timing.high_ms, 29)
+            page.reset_ms_var.set('0')
+            with self.assertRaisesRegex(ValueError, '复位持续时间'):
+                page._config()
+
+    def test_connection_settings_align_each_label_and_value_at_narrow_width(self):
+        self.app.select_mode('communication')
+        self.root.geometry('1120x780')
+        self.root.deiconify()
+        self.root.update()
+        self.panel.set_sidebar_width(280)
+        self.root.update()
+
+        fields = self.panel.signature_combo.master
+        labels = [fields.grid_slaves(row=row, column=0)[0] for row in range(8)]
+        values = [fields.grid_slaves(row=row, column=1)[0] for row in range(8)]
+        self.assertEqual([label.cget('text') for label in labels], [
+            '签名算法', '封装算法', '对称加密算法', '芯片1串口', '芯片2串口',
+            '波特率', '命令超时（秒）', '复位持续时间（ms）',
+        ])
+        self.assertEqual(values[2].winfo_class(), 'TCombobox')
+        self.assertEqual(values[2].get(), 'AES-256-GCM')
+        self.assertEqual(tuple(values[2].cget('values')), ('AES-128-GCM', 'AES-256-GCM', 'ChaCha20-Poly1305'))
+        self.assertEqual(len({label.winfo_x() for label in labels}), 1)
+        self.assertEqual(len({(value.winfo_x(), value.winfo_width()) for value in values}), 1)
+        self.assertGreaterEqual(values[2].winfo_width(), values[2].winfo_reqwidth())
+        self.assertGreater(self.panel.side_notebook.winfo_height(), 100)
+
+    def test_cipher_selection_applies_to_chat_keys_and_rekey(self):
+        self.panel.cipher_combo.set('ChaCha20-Poly1305')
+        session = self.start()
+        self.assertTrue(self.panel.cipher_combo.instate(['disabled']))
+        self.assertEqual(session.epochs[0]['public_data']['symmetric_algorithm'], 'ChaCha20-Poly1305')
+        self.send_text('A', 'ChaCha20 消息')
+        self.assertEqual(self.panel.chat_records[-1]['received_text'], 'ChaCha20 消息')
+        self.assertIn('ChaCha20-Poly1305', self.panel.key_text.get('1.0', 'end-1c'))
+        self.panel.copy_keys()
+        self.assertIn('ChaCha20-Poly1305', self.panel.clipboard_get())
+        self.panel.rekey()
+        self.idle()
+        self.assertEqual(session.epochs[1]['public_data']['symmetric_algorithm'], 'ChaCha20-Poly1305')
 
     def test_sidebar_resizes_hides_packet_details_and_clear_chat(self):
         session = self.start()
@@ -160,11 +227,24 @@ class GuiCommunicationTests(unittest.TestCase):
         epoch = session.epochs[0]
         self.assertTrue(epoch['session_signing_verified'])
         self.assertEqual([(p['signer'], p['verifier']) for p in epoch['proofs']],
-                         [('A', 'B'), ('A', 'B')])
+                         [('A', 'B')])
+        handshake = self.panel.handshake_text.get('1.0', 'end-1c')
+        self.assertIn('KEM 建立共享秘密', handshake)
+        self.assertIn('CertificateVerify', handshake)
+        self.assertIn('B→A  Finished', handshake)
+        self.assertIn('派生应用流量密钥', handshake)
         self.assertIsNotNone(self.panel.key_data)
         masked = self.panel.key_text.get('1.0', 'end-1c')
         self.assertNotIn(self.panel.key_data['k_a_hex'], masked)
         self.assertIn(self.panel.key_data['k_a_fingerprint'], masked)
+        self.assertIn('派生流量密钥 · AES-256-GCM', masked)
+        self.assertIn('芯片共享秘密（KEM）', masked)
+        for direction, label in (('a_to_b', 'A→B'), ('b_to_a', 'B→A')):
+            key = self.panel.key_data[f'{direction}_key_hex']
+            fingerprint = hashlib.sha256(bytes.fromhex(key)).hexdigest().upper()
+            self.assertIn(f'{label} 流量密钥', masked)
+            self.assertIn(f'SHA-256 指纹 {fingerprint}', masked)
+            self.assertNotIn(key, masked)
         self.panel.key_reveal_var.set(True)
         self.root.update()
         self.assertEqual(self.panel.key_reveal_check.indicator.cget('text'), '✓')
@@ -218,6 +298,46 @@ class GuiCommunicationTests(unittest.TestCase):
         viewer = self.panel.view_image(saved)
         self.assertIsInstance(viewer, tk.Toplevel)
         self.panel._close_view(viewer)
+
+    def test_handshake_progress_renders_ordered_system_lines(self):
+        self.start()
+        deadline = time.monotonic() + 5
+        while self.panel._progress_after_id is not None:
+            self.root.update()
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.005)
+        row = self.panel._progress_row
+        labels = row.winfo_children()
+        self.assertTrue(all(label.pack_info()['anchor'] == 'center' for label in labels))
+        self.assertTrue(all(label.cget('background') == self.panel.chat_canvas.cget('background')
+                            and int(label.cget('borderwidth')) == 0 for label in labels))
+        lines = [label.cget('text') for label in labels]
+        self.assertEqual([line.split(' · ')[0] for line in lines], [
+            '初始化逻辑端点 A / B', 'KEM 密钥建立', '握手消息保护', '握手完整性确认',
+            '双向 Finished 验证通过', '握手完成',
+        ])
+        self.assertEqual(self.panel.chat_records, [])
+
+    def test_message_packet_actions_use_one_compact_row_and_share_the_evidence(self):
+        self.start()
+        self.send_text('A', '报文验证')
+        row = self.panel.chat_inner.winfo_children()[-1]
+        actions = row.winfo_children()[0].winfo_children()[-1]
+        buttons = actions.winfo_children()
+        self.assertEqual([button.cget('text') for button in buttons], ['显示报文', '复制报文', '导出报文'])
+        self.assertEqual([button.pack_info()['side'] for button in buttons], ['left'] * 3)
+        self.assertEqual(len({(button.cget('font'), button.cget('relief'), button.winfo_reqheight())
+                              for button in buttons}), 1)
+        buttons[0].invoke()
+        self.assertEqual(self.panel.side_notebook.select(), str(self.panel.packet_tab))
+        with patch.object(self.panel, 'clipboard_clear'), patch.object(self.panel, 'clipboard_append') as copied:
+            buttons[1].invoke()
+        evidence = json.loads(copied.call_args.args[0])
+        self.assertEqual(evidence['packets'][0]['packet_hex'], self.panel.chat_records[-1]['delivered_packet_hex'])
+        target = Path(self.temporary.name) / 'packet.json'
+        with patch('lc01_demo.ui.chat_panel.filedialog.asksaveasfilename', return_value=str(target)):
+            buttons[2].invoke()
+        self.assertEqual(json.loads(target.read_text(encoding='utf-8')), evidence)
 
     def test_ctrl_v_pastes_validated_image_into_composer(self):
         self.start()
@@ -298,11 +418,15 @@ class GuiCommunicationTests(unittest.TestCase):
         self.panel.attach_image_path(source); self.panel.send_current(); self.idle()
         self.assertEqual(self.panel.image_messages, [])
         row = next(w for w in self.panel.chat_inner.winfo_children() if hasattr(w, 'decrypt_button'))
+        actions = row.winfo_children()[-2]
+        actions.winfo_children()[0].invoke()
+        self.assertTrue(self.panel.packet_choice_var.get().startswith('加密记录'))
+        self.assertIn(self.panel.chat_records[-1]['verification']['packets'][0]['packet_hex'],
+                      self.panel.current_packet)
         row.decrypt_button.invoke(); self.idle()
         self.assertEqual(Path(self.panel.image_messages[-1]['image_path']).read_bytes(), data)
         from lc01_demo.ui.verification_window import VerificationWindow
         from lc01_demo.crypto.verification import bundle_from_record
-        import json
         window = VerificationWindow(self.root)
         window.key.insert(0, self.panel.key_data['a_to_b_aes_hex'])
         window.evidence.insert('1.0', json.dumps(bundle_from_record(self.panel.image_messages[-1])))

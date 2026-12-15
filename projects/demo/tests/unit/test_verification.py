@@ -5,8 +5,8 @@ from lc01_demo.crypto.records import TextExchange, SecureEndpoint
 from lc01_demo.crypto.verification import bundle_from_record, verify_bundle
 
 class VerificationTests(unittest.TestCase):
-    def channel(self):
-        c = TextExchange(b'a'*32, b'a'*32, b'h'*32, b'h'*32)
+    def channel(self, algorithm='AES-256-GCM'):
+        c = TextExchange(b'a'*32, b'a'*32, b'h'*32, b'h'*32, symmetric_algorithm=algorithm)
         self.addCleanup(c.close)
         return c
 
@@ -44,6 +44,40 @@ class VerificationTests(unittest.TestCase):
         key = c.key_material()['a_to_b_aes_hex']
         self.assertEqual(verify_bundle(bundle_from_record(text), key)['text'], '离线验证')
         self.assertEqual(verify_bundle(bundle_from_record(file), key)['data'], b'original bytes')
+
+    def test_alternative_ciphers_verify_text_and_pending_multiblock_files(self):
+        for algorithm, key_length in (('AES-128-GCM', 32), ('ChaCha20-Poly1305', 64)):
+            with self.subTest(algorithm=algorithm):
+                c = self.channel(algorithm)
+                keys = c.key_material()
+                self.assertEqual(len(keys['a_to_b_key_hex']), key_length)
+                text = bundle_from_record(c.send('B', '接收验证'))
+                self.assertEqual(text['symmetric_algorithm'], algorithm)
+                self.assertEqual(verify_bundle(text, keys)['text'], '接收验证')
+                wrong_algorithm = dict(keys, symmetric_algorithm='AES-256-GCM')
+                with self.assertRaisesRegex(ValueError, '不一致'):
+                    verify_bundle(text, wrong_algorithm)
+                c.manual_receive = True
+                data = b'abc' * 25000
+                record = c.send_file('A', 'image.png', 'image/png', data)
+                bundle = bundle_from_record(record)
+                self.assertEqual(bundle['symmetric_algorithm'], algorithm)
+                self.assertEqual(verify_bundle(bundle, keys)['data'], data)
+                self.assertEqual(c.payload(c.decrypt_pending(record['pending_id'])['payload_id']), data)
+                damaged = copy.deepcopy(bundle)
+                last = damaged['packets'][-1]
+                packet = bytearray.fromhex(last['packet_hex'])
+                packet[-1] ^= 1
+                last['packet_hex'] = packet.hex()
+                with self.assertRaisesRegex(ValueError, '认证失败'):
+                    verify_bundle(damaged, keys)
+
+    def test_legacy_exports_without_algorithm_metadata_still_verify(self):
+        c = self.channel()
+        bundle = bundle_from_record(c.send('B', '旧验证资料'))
+        bundle.pop('symmetric_algorithm')
+        old_keys = {'b_to_a_aes_hex': c.key_material()['b_to_a_aes_hex']}
+        self.assertEqual(verify_bundle(bundle, old_keys)['text'], '旧验证资料')
 
     def test_wrong_key_tag_and_missing_file_block_fail(self):
         c = self.channel(); c.manual_receive = True

@@ -2,10 +2,10 @@
 
 [使用说明](../../projects/demo/README.md) · [更新日志](../../docs/CHANGELOG.md)
 
-当前源码版本 v3.3，新增手动认证解密和独立验证工具。历史 v3.1 EXE 已恢复并保留。源码目录 `projects/demo/bin` 中保留已有 EXE；本目录集中存放本地 v2、v3、v3.1 历史版和 v3.2 ZIP 及已有校验文件。
+当前版本 v4.0 支持 CH9102F 自动匹配 COM、手动选口及 GPIO4 程控复位。本地 Windows 构建输出为 `projects/demo/bin/LC01_DualChip_Demo_v4.0.exe`。
 
-大型历史 v3 EXE/ZIP 仅保留在本地，不在 GitHub 文件列表中；本页不是这些文件的在线下载链接。可从源码构建 v3.3：在 `projects/demo` 安装 requirements 和 PyInstaller 后运行 `scripts/windows/build.cmd`。打包必须保留 `packaging/pyinstaller/hooks/hook-lc01_demo.application.demo_session.py`。
+在 `projects/demo` 安装 requirements 和 PyInstaller 后，运行 `scripts/windows/build.cmd` 可重新构建 v4.0。
 
-真实硬件验证状态以项目验证文档为准。
+本地发布包为 `双芯片算法演示_Windows_v4.0.zip`，附 SHA-256 校验文件；GitHub 只保留源码、文档和构建脚本。测试和真机验证边界见 [v4.0 验证记录](../../projects/demo/docs/verification/verification-v4.0.md)。
 
-本地新发布包：`双芯片算法演示_Windows_v3.3.zip`，配套 `.sha256`。大型 EXE/ZIP 仍保留在本地，不自动加入 Git 历史。
+历史 EXE、ZIP 及校验文件仍保留在本地，包括 `双芯片算法演示_Windows_v3.3.zip`。

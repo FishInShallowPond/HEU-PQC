@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import secrets
+import threading
 import time
+
+from lc01_demo.device.ch9102 import CH9102Port, GPIO4, LC01_BOOT_WAIT_MS
 
 CLOCK_COMMAND = bytes.fromhex('010610000000000010080000000000FF0000000000')
 MAX_PAYLOAD = 65536
@@ -43,18 +46,35 @@ class SerialTransport:
         self.last_tx = b''
         self.write_started = False
         self._last_command = 0.0
+        self._operation_lock = threading.Lock()
 
     def connect(self):
-        import serial
-        self.serial = serial.Serial(self.port, self.baudrate, timeout=self.timeout,
-                                    write_timeout=self.command_timeout)
-        self.serial.reset_input_buffer()
-        self.serial.reset_output_buffer()
+        with self._operation_lock:
+            if self.serial is not None:
+                raise RuntimeError(f'{self.port} 已连接')
+            self.serial = CH9102Port(self.port, self.baudrate, self.timeout, self.command_timeout)
 
     def close(self):
-        if self.serial is not None:
-            self.serial.close()
-            self.serial = None
+        with self._operation_lock:
+            if self.serial is not None:
+                port, self.serial = self.serial, None
+                port.close()
+
+    def _connected_port(self):
+        if self.serial is None or not self.serial.is_open:
+            raise RuntimeError(f'{self.port} 尚未连接')
+        return self.serial
+
+    def set_gpio(self, pin, high):
+        with self._operation_lock:
+            self._connected_port().set_gpio(pin, high)
+
+    def reset_lc01(self, timing):
+        with self._operation_lock:
+            port = self._connected_port()
+            port.reset(GPIO4, timing)
+            time.sleep(LC01_BOOT_WAIT_MS / 1000)
+            port.clear_buffers()
 
     def _exact(self, size, deadline):
         data = bytearray()
@@ -76,8 +96,7 @@ class SerialTransport:
             raise ProtocolError(f'{self.port} 收到额外/未请求的串口数据：{self.last_rx.hex().upper()}')
 
     def _wait_transmitted(self, deadline):
-        # pyserial on Windows implements flush() as an unbounded out_waiting
-        # loop. Poll it here under the same deadline as the response instead.
+        # Poll the output queue under the same deadline as the response.
         while True:
             if time.monotonic() >= deadline:
                 raise TimeoutError(f'{self.port} 发送队列排空超时')
@@ -86,11 +105,14 @@ class SerialTransport:
             time.sleep(0.002)
 
     def exchange(self, command, *, expect_response=True):
+        with self._operation_lock:
+            return self._exchange(command, expect_response)
+
+    def _exchange(self, command, expect_response):
         self.last_rx = b''
         self.last_tx = b''
         self.write_started = False
-        if self.serial is None or not self.serial.is_open:
-            raise RuntimeError(f'{self.port} 尚未连接')
+        self._connected_port()
         delay = self.command_interval - (time.monotonic() - self._last_command)
         if delay > 0:
             time.sleep(delay)
@@ -182,10 +204,13 @@ class ChipClient:
                            'elapsed_ms': round((time.monotonic() - start) * 1000, 2),
                            'ok': not bool(error), 'error': error})
 
-    def initialize(self):
+    def initialize(self, profile=None, *, reset_timing=None):
+        reset = getattr(self.transport, 'reset_lc01', None)
+        if reset_timing is not None and reset is not None:
+            reset(reset_timing)
         self._command('开启时钟', CLOCK_COMMAND, expect_response=False)
         self._command('使能算法模块', frame(1, 3, secrets.token_bytes(16)))
-        self.configure_profile(self.profile)
+        self.configure_profile(self.profile if profile is None else profile)
 
     def configure_profile(self, profile):
         """Select a firmware algorithm profile on this already initialized chip."""
