@@ -225,8 +225,12 @@ class DemoApp:
         self.status_label = ttk.Label(outer, textvariable=self.status_var, style='Muted.TLabel',
                                       wraplength=1050)
         self.status_label.pack(fill='x', pady=(0, 10))
-        ttk.Label(outer, text='字段：正常序完整 HEX · 私钥只在芯片1使用 · 停止在当前步骤结束后生效',
-                  style='Muted.TLabel').pack(side='bottom', fill='x', pady=(9, 0))
+        footer = ttk.Frame(outer)
+        footer.pack(side='bottom', fill='x', pady=(9, 0))
+        footer.columnconfigure(0, weight=1)
+        ttk.Label(footer, text='字段：正常序完整 HEX · 私钥只在芯片1使用 · 停止在当前步骤结束后生效', style='Muted.TLabel').grid(row=0, column=0, sticky='w')
+        ttk.Label(footer, text='By zlzhou', style='Muted.TLabel').grid(
+            row=0, column=1, sticky='e', padx=(12, 0))
         self.vertical_panes = ttk.Panedwindow(outer, orient='vertical')
         self.vertical_panes.pack(fill='both', expand=True)
         workspace = ttk.Frame(self.vertical_panes)
