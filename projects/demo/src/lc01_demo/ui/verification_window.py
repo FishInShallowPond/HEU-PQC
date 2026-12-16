@@ -7,6 +7,7 @@ from pathlib import Path
 from PIL import ImageTk
 from lc01_demo.crypto.verification import verify_bundle
 from lc01_demo.media.images import validate_image, thumbnail
+from lc01_demo.ui.widgets import author_credit
 
 def _verify(source, path, key):
     if path:
@@ -27,6 +28,7 @@ class VerificationWindow(tk.Toplevel):
         super().__init__(parent)
         self.title('加密报文验证工具')
         self.geometry('820x720')
+        author_credit(self).pack(side='bottom', anchor='e', padx=12, pady=(0, 8))
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.future = None
         self.poll_id = None

@@ -22,7 +22,7 @@ from lc01_demo.crypto.records import (
     DEFAULT_RECORD_CIPHER, HEADER, MAX_TEXT_BYTES, RECORD_CIPHERS, RECORD_FILE_BEGIN, RECORD_FILE_CHUNK,
     RECORD_FILE_END, TAG_BYTES, TextSecurityError,
 )
-from lc01_demo.ui.widgets import TickCheckbutton
+from lc01_demo.ui.widgets import TickCheckbutton, author_credit
 
 SIG_KEYS = tuple(key for key, profile in PROFILES.items() if profile.family == 'signature')
 KEM_KEYS = tuple(key for key, profile in PROFILES.items() if profile.family == 'kem')
@@ -128,8 +128,12 @@ class CommunicationPanel(ttk.Frame):
         self.side_pane.add(self.side_frame, weight=0)
         self.side_pane.bind('<ButtonRelease-1>', self._remember_sidebar_width)
         self._schedule_sidebar_width()
-        ttk.Label(self, textvariable=self.status_var, style='Muted.TLabel',
-                  wraplength=1100).grid(row=2, column=0, sticky='ew', pady=(7, 0))
+        footer = ttk.Frame(self)
+        footer.grid(row=2, column=0, sticky='ew', pady=(7, 0))
+        footer.columnconfigure(0, weight=1)
+        ttk.Label(footer, textvariable=self.status_var, style='Muted.TLabel',
+                  wraplength=900).grid(row=0, column=0, sticky='w')
+        author_credit(footer).grid(row=0, column=1, sticky='e', padx=(12, 0))
 
     def _build_chat(self, parent):
         card = tk.Frame(parent, background='white', highlightbackground=BORDER,
@@ -1006,6 +1010,7 @@ class CommunicationPanel(ttk.Frame):
         window = tk.Toplevel(self)
         window.title(path.name)
         window.configure(background='#182D3D')
+        author_credit(window, dark=True).pack(side='bottom', anchor='e', padx=10, pady=(0, 8))
         label = tk.Label(window, image=photo, background='#182D3D')
         label.image = photo
         label.pack(fill='both', expand=True, padx=10, pady=10)

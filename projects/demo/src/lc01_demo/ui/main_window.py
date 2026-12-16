@@ -11,7 +11,7 @@ from tkinter import filedialog, ttk
 from lc01_demo.device.ch9102 import ResetTiming
 from lc01_demo.device.port_discovery import PortSelection, connected_ports
 from lc01_demo.device.profiles import PROFILES
-from lc01_demo.ui.widgets import TickCheckbutton
+from lc01_demo.ui.widgets import TickCheckbutton, author_credit
 from lc01_demo.application.demo_session import COMPARISON_PAIRS, DemoConfig, DemoSession, diff_offsets
 
 
@@ -229,7 +229,7 @@ class DemoApp:
         footer.pack(side='bottom', fill='x', pady=(9, 0))
         footer.columnconfigure(0, weight=1)
         ttk.Label(footer, text='字段：正常序完整 HEX · 私钥只在芯片1使用 · 停止在当前步骤结束后生效', style='Muted.TLabel').grid(row=0, column=0, sticky='w')
-        ttk.Label(footer, text='By zlzhou', style='Muted.TLabel').grid(
+        author_credit(footer).grid(
             row=0, column=1, sticky='e', padx=(12, 0))
         self.vertical_panes = ttk.Panedwindow(outer, orient='vertical')
         self.vertical_panes.pack(fill='both', expand=True)

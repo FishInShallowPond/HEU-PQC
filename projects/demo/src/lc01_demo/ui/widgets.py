@@ -2,6 +2,13 @@
 from __future__ import annotations
 
 import tkinter as tk
+from tkinter import ttk
+
+
+def author_credit(parent, *, dark=False):
+    if dark:
+        return tk.Label(parent, text='By zlzhou', background='#182D3D', foreground='#A9BBC7')
+    return ttk.Label(parent, text='By zlzhou', foreground='#526775')
 
 
 class TickCheckbutton(tk.Frame):

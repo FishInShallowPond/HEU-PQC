@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from lc01_demo.application.demo_session import diff_offsets
+from lc01_demo.ui.widgets import author_credit
 
 
 class TransferEditor:
@@ -99,8 +100,12 @@ class TransferEditor:
         ):
             self.buttons[key] = ttk.Button(bottom, text=text, command=command)
             self.buttons[key].pack(side='left', padx=(0, 9))
-        ttk.Label(outer, text='编辑不会发送；应用仅保存等长副本。继续后由芯片实际计算，原始输出与已发送历史保持不变。',
-                  style='Muted.TLabel', wraplength=1000).grid(row=7, column=0, sticky='ew', pady=(10, 0))
+        footer = ttk.Frame(outer)
+        footer.grid(row=7, column=0, sticky='ew', pady=(10, 0))
+        footer.columnconfigure(0, weight=1)
+        ttk.Label(footer, text='编辑不会发送；应用仅保存等长副本。继续后由芯片实际计算，原始输出与已发送历史保持不变。',
+                  style='Muted.TLabel', wraplength=780).grid(row=0, column=0, sticky='sw')
+        author_credit(footer).grid(row=0, column=1, sticky='se', padx=(12, 0))
 
     def _hex_panel(self, parent, column):
         frame = ttk.Frame(parent, padding=(6, 0, 0, 0) if column else (0, 0, 6, 0))
