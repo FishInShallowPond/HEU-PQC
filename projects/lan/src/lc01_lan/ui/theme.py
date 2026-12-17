@@ -1,0 +1,21 @@
+"""Color and font tokens shared by the chat and packet viewer."""
+
+GREEN = '#13765A'
+GREEN_DARK = '#0C6248'
+GREEN_LIGHT = '#DCF4E7'
+TINT = '#EAF6EF'
+INK = '#182A24'
+MUTED = '#52655C'
+CHAT = '#F3F6F4'
+LEFT = '#FAFCFA'
+WHITE = '#FFFFFF'
+LINE = '#DCE6E0'
+ERROR = '#A23D33'
+PACKET_BG = '#172820'
+PACKET_FG = '#E0F2E8'
+FONT = 'Microsoft YaHei UI'
+TRAFFIC_CIPHERS = {
+    'TLS_AES_128_GCM_SHA256': 'AES-128-GCM',
+    'TLS_AES_256_GCM_SHA384': 'AES-256-GCM',
+    'TLS_CHACHA20_POLY1305_SHA256': 'ChaCha20-Poly1305',
+}

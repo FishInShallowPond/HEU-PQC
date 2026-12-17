@@ -1,18 +1,18 @@
 # HEU-PQC / LC01 PQC
 
-LC01 PQC 芯片演示与双设备安全通信工程。仓库包含两个独立程序：**demo 是单电脑双板演示，dual 是双电脑各一块板的网络通信**。
+LC01 PQC 芯片演示与双设备安全通信工程。仓库包含三个程序：**demo** 是单机双板演示，**lan** 是 Python 局域网双端演示，**dual** 是原生 Secure Link v0。
 
 ## 选择程序
 
-| 项目 | demo：双芯片演示 | dual：Secure Link |
-| --- | --- | --- |
-| 当前版本 | v4.0，保留历史 EXE | v0 |
-| 部署 | 一台 Windows + 两块 LC01 | 两台 Windows + 每台一块 LC01 + 局域网 |
-| 功能 | 13 种算法配置、分步/一键、篡改与 HEX 对比；文本/图片聊天 | 双向签名、KEM、指纹确认；双向文本/文件、ACK、重新建钥 |
-| 业务传输 | 同一电脑内存转交 | TCP 网络 |
-| 技术 | Python / Tkinter，支持打包 EXE | C99 / Win32 / WinSock / OpenSSL，无 Python 运行依赖 |
-| 说明 | [demo 使用与配置](projects/demo/README.md) | [dual 使用与配置](projects/dual/README.md) |
-| 发布 | [demo 发布索引](releases/demo/README.md) | [dual v0 下载](releases/dual/LC01_Secure_Link_Windows_v0.zip) |
+| 项目 | demo：双芯片演示 | lan：Python 局域网演示 | dual：Secure Link |
+| --- | --- | --- | --- |
+| 当前版本 | v4.0，保留历史 EXE | v0.1.0 | v0 |
+| 部署 | 一台 Windows + 两块 LC01 | 两台 Windows + 每台一块 LC01 + 局域网 | 两台 Windows + 每台一块 LC01 + 局域网 |
+| 功能 | 13 种算法配置、分步/一键、篡改与 HEX 对比、文本和图片聊天 | 附近设备、多会话、未读红点、加密文本和图片；每会话选择模式与算法 | 双向签名、KEM、指纹确认、双向文本与文件、ACK、重新建钥 |
+| 业务传输 | 同一电脑内存转交 | TCP / TLS 1.3 | TCP 网络 |
+| 技术 | Python / Tkinter | Python / Tkinter / mDNS | C99 / Win32 / WinSock / OpenSSL |
+| 说明 | [demo 使用与配置](projects/demo/README.md) | [lan 使用与配置](projects/lan/README.md) | [dual 使用与配置](projects/dual/README.md) |
+| 发布 | [demo 发布索引](releases/demo/README.md) | [LAN Windows 下载](https://github.com/FishInShallowPond/HEU-PQC/releases/tag/lan-v0.1.0) | [dual v0 下载](releases/dual/LC01_Secure_Link_Windows_v0.zip) |
 
 ## 分层目录
 
@@ -26,6 +26,12 @@ HEU-PQC/
 │   │   ├── packaging/       # PyInstaller hooks
 │   │   ├── docs/            # architecture, product, verification, assets, archive
 │   │   └── pyproject.toml   # Python 包、依赖及启动入口
+│   ├── lan/
+│   │   ├── src/lc01_lan/    # application, device, protocol, transport, ui
+│   │   ├── tests/           # unit, integration
+│   │   ├── scripts/windows/ # build
+│   │   ├── docs/            # architecture, plans
+│   │   └── pyproject.toml   # Python 包、依赖及启动入口
 │   └── dual/
 │       ├── src/             # app, core, crypto, device, platform/windows, ui/windows
 │       ├── include/lc01/    # 命名空间公共 C 头文件
@@ -33,7 +39,7 @@ HEU-PQC/
 │       ├── scripts/windows/ # build, package, test_integration
 │       ├── docs/            # architecture, verification, plans
 │       └── CMakeLists.txt   # 子目录构建入口
-├── releases/                # demo/dual 发布归档
+├── releases/                # demo/dual 发布归档；LAN Windows 包见 GitHub Releases
 └── docs/                    # 总更新日志和需求笔记
 ```
 
@@ -65,6 +71,17 @@ python -m lc01_demo
 
 [dual 完整说明](projects/dual/README.md) · [协议](projects/dual/docs/architecture/protocol-v0.md) · [验证记录](projects/dual/docs/verification/verification-v0.md)
 
+## lan 快速使用
+
+从仓库根目录安装并启动：
+
+```powershell
+python -m pip install -e projects/demo -e projects/lan
+python -m lc01_lan
+```
+
+两端都需使用新版，并在发送前核对完整会话指纹。Windows 本地构建产物位于 `projects/lan/bin/LC01_LAN_Demo.exe`。界面操作与打包命令见 [lan README](projects/lan/README.md)。
+
 ## 开发与验证
 
 ```powershell
@@ -78,7 +95,7 @@ python -m lc01_demo --smoke-test
 .\projects\dual\scripts\windows\package.ps1
 ```
 
-dual 打包默认输出到 `releases/dual`。两个程序的源码和自动测试保留；历史二进制不会因目录整理被删除。大型历史 demo EXE/ZIP 保留在本地，不重复加入 Git 历史，后续可通过 GitHub Releases 分发。
+dual 打包默认输出到 `releases/dual`。各项目的源码和自动测试在各自目录中维护。大型历史 demo EXE/ZIP 保留在本地，不重复加入 Git 历史，后续可通过 GitHub Releases 分发。
 
 ## 验证与安全边界
 
@@ -87,6 +104,6 @@ dual 打包默认输出到 `releases/dual`。两个程序的源码和自动测�
 - dual 使用自定义研究演示协议；临时签名公钥不等于长期可信身份，本次信任需要经独立渠道核对会话指纹。网络不发送 SK、原始 K 或业务密钥。
 - MCU 移植、吞吐、功耗、真实 QKD 与混合供钥尚未实现或验证；未声称指标优于商用安全通信产品。
 
-内部目录职责及命名规则见 [demo 工程结构](projects/demo/docs/architecture/project-layout.md) 和 [dual 工程结构](projects/dual/docs/architecture/project-layout.md)。
+内部目录职责及命名规则见 [demo 工程结构](projects/demo/docs/architecture/project-layout.md)、[lan 工程结构](projects/lan/docs/architecture/project-layout.md)和 [dual 工程结构](projects/dual/docs/architecture/project-layout.md)。
 
 完整版本记录见 [更新日志](docs/CHANGELOG.md)。
